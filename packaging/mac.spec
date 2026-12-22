@@ -30,10 +30,11 @@ coll = COLLECT(exe, a.binaries, a.datas, strip=False, upx=False, name='mac-runti
 app = BUNDLE(
     coll, name=name + '.app', icon=str(root / 'build/mac/DudLedger.icns'),
     bundle_identifier='com.dudledger.desktop',
-    version='0.3.0b2',
+    version='0.3.0',
     info_plist={
         'CFBundleDisplayName': name + ' Beta',
         'CFBundleShortVersionString': '0.3.0',
+        'CFBundleVersion': '0.3.0b2',
         'NSHighResolutionCapable': True,
         'LSMultipleInstancesProhibited': True,
     },
