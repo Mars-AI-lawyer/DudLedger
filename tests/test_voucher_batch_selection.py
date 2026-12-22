@@ -87,7 +87,8 @@ class VoucherBatchSelectionTest(unittest.TestCase):
         tools.select(self.rows[5], 'debit', additive=True)
         expected = {self.key, self.app.detail_voucher_keys[self.rows[4]]}
         self.assertEqual(set(self.selection.action_keys()), expected)
-        self.assertIn('（2）', self.app.detail_mark.cget('text'))
+        self.assertEqual(self.app.detail_mark.cget('text'), '关注')
+        self.assertIn('2 张', self.app.detail_selection.info.get())
         self.app.mark_selected_entry()
         self.assertEqual({row['key'] for row in list_marks(self.app.store)}, expected)
         issue = issue_store.create_issue(self.app.store, '多区域问题')

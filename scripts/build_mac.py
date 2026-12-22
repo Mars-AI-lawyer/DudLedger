@@ -5,6 +5,7 @@ import platform
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -56,9 +57,19 @@ def main():
     # Replace the distributable only after the new app passes inspection.
     from ledger_viewer import __version__
     architecture = "Apple芯片" if platform.machine() == "arm64" else "Intel"
-    archive = ROOT / "dist" / f"DudLedger-{__version__}-Mac-{architecture}.zip"
+    release_name = f"DudLedger-{__version__}-Mac-{architecture}"
+    archive = ROOT / "dist" / f"{release_name}.zip"
     temporary = WORK / "portable.zip"
-    run("ditto", "-c", "-k", "--sequesterRsrc", "--keepParent", ROOT / "dist" / "DudLedger.app", temporary)
+    with tempfile.TemporaryDirectory(dir=WORK) as directory:
+        release = Path(directory) / release_name
+        samples = release / "模拟账套"
+        samples.mkdir(parents=True)
+        run("ditto", ROOT / "dist" / "DudLedger.app", release / "DudLedger.app")
+        shutil.copyfile(ROOT / "docs" / "index.html", release / "说明书.html")
+        for kind in ("序时账", "科目余额表", "资产负债表", "利润表"):
+            filename = f"模拟数据_{kind}.xlsx"
+            shutil.copyfile(ROOT / "模拟账套" / filename, samples / filename)
+        run("ditto", "-c", "-k", "--sequesterRsrc", "--keepParent", release, temporary)
     temporary.replace(archive)
     print(f"Packaged {archive.name}")
     print(f"Built dist/DudLedger.app ({platform.machine()})")

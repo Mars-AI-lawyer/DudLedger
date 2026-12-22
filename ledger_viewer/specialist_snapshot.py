@@ -7,7 +7,6 @@ from .analysis_api import iter_entries
 from .background import check_cancelled, cooperate
 from .dd_features import closing_voucher
 from .related_parties import review_party_context, role_grouped_names
-from .review_providers import preferred_provider
 from .specialist_rules import account_for, account_prefixes, load_rules, selected_accounts, review_accounts
 from .voucher_notes import voucher_key
 
@@ -15,9 +14,6 @@ from .voucher_notes import voucher_key
 def prepare_batch(store, scope, *, cancelled=None, progress=None):
     from .jev_review import digest, encode, fingerprint, send_fields
     version, rules = load_rules(store)
-    from .bailian_review import DEFAULT_ENDPOINT, validate_endpoint
-    endpoint = validate_endpoint(scope.get('bailian_endpoint', DEFAULT_ENDPOINT))
-    preferred = preferred_provider(scope.get('preferred_provider'))
     accounts = selected_accounts(scope.get('review_accounts'), rules)
     available = review_accounts(rules)
     prefixes = account_prefixes(store, rules)
@@ -45,15 +41,14 @@ def prepare_batch(store, scope, *, cancelled=None, progress=None):
         if party in relevant_parties:
             history_index.setdefault(party, []).append(row)
     saved_scope = {**filters, 'review_accounts': accounts, 'profile': rules['profile'],
-                   'preferred_provider': preferred, 'bailian_endpoint': endpoint,
-                   'bailian_free_confirmed': scope.get('bailian_free_confirmed') is True,
+                   'preferred_provider': 'jev',
                    'data_revision': store.setting('data_revision', '0'),
                    'party_context_version': 1,
                    'party_hash': digest(parties)}
     hashes = []
     with store.db:
         batch = store.db.execute('INSERT INTO jev_batches(rule_id,model,scope_json,snapshot_hash) VALUES(?,?,?,?)',
-            (version, 'decision-model-preview' if preferred == 'bailian' else rules['model'], encode(saved_scope), '')).lastrowid
+            (version, rules['model'], encode(saved_scope), '')).lastrowid
         for number, (key, rows) in enumerate(groups.items(), 1):
             if cancelled is not None:
                 check_cancelled(cancelled)
@@ -92,7 +87,7 @@ def prepare_batch(store, scope, *, cancelled=None, progress=None):
                 'history_truncated': total > len(history),
                 'limits': '未提供账龄及完整银行流水；历史为同名往来单位90日内同金额候选，不证明资金流转、未清偿或关联关系。不得自行推断长期挂账或抽逃出资。'}
             payloads = [send_fields(row) for row in rows]
-            base = digest(['account-special-v1', payloads, parties, feature, version, rules, endpoint])
+            base = digest(['account-special-v1', payloads, parties, feature, version, rules])
             for index, (row, payload) in enumerate(zip(rows, payloads)):
                 fp = fingerprint(row, payload)
                 hashes.append(fp)

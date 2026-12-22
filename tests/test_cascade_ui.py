@@ -1,7 +1,6 @@
 import threading
 from unittest.mock import patch
 
-from ledger_viewer.ui import BatchImportDialog
 from tests.import_ui_helpers import ImportUiCase
 
 
@@ -22,7 +21,8 @@ class DeepSeekImportUiTest(ImportUiCase):
             self.wait_review(dialog)
         settings.assert_not_called()
         self.suggest.assert_not_called()
-        self.assertIn('尚未设置 AI', dialog.detail.get('1.0', 'end'))
+        self.assertIn('DeepSeek API Key', dialog.ai_status.get())
+        self.assertTrue(dialog.key_entry.winfo_ismapped())
         self.assertEqual(str(dialog.settings_button['state']), 'normal')
         self.assertEqual(str(dialog.agent_button['state']), 'normal')
         self.assertEqual(str(dialog.import_button['state']), 'disabled')
@@ -31,10 +31,10 @@ class DeepSeekImportUiTest(ImportUiCase):
         self.key.return_value = ''
         dialog = self.dialog()
         self.wait_review(dialog)
-        def save_key(parent):
-            self.key.return_value = 'saved-fake-key'
-            return object()
-        with patch('ledger_viewer.ui.SettingsDialog', side_effect=save_key), patch.object(BatchImportDialog, 'wait_window'):
+        dialog.key_entry.insert(0, 'saved-fake-key')
+        def save_key(value):
+            self.key.return_value = value
+        with patch('ledger_viewer.ui.deepseek_save_api_key', side_effect=save_key), patch('ledger_viewer.ui.deepseek_memory_only', return_value=False):
             dialog.settings_button.invoke()
             self.wait_review(dialog)
         self.assertTrue(dialog.reviews[0].ready)

@@ -123,11 +123,12 @@ class AIReportHeadlessTest(unittest.TestCase):
         panel = ReviewPanel.__new__(ReviewPanel)
         panel.review_accounts = {'其他应收款': Variable(False), '其他应付款': Variable(False)}
         panel.scope_summary = Variable()
+        panel.account_host = Mock()
         panel._update_scope_summary()
-        self.assertEqual(panel.scope_summary.get(), '抽查科目 · 未勾选即全部（2 个）')
+        self.assertEqual(panel.scope_summary.get(), '▾ 抽查科目 · 未勾选即全部（2 个）')
         panel.review_accounts['其他应付款'].set(True)
         panel._update_scope_summary()
-        self.assertEqual(panel.scope_summary.get(), '抽查科目 · 已选 1 个')
+        self.assertEqual(panel.scope_summary.get(), '▾ 抽查科目 · 已选 1 个')
 
         panel.lane = Variable('candidates')
         panel.category = Variable('借款')
@@ -142,6 +143,8 @@ class AIReportHeadlessTest(unittest.TestCase):
 
     def test_more_options_does_not_hide_visible_account_choices(self):
         panel = ReviewPanel.__new__(ReviewPanel)
+        panel._small_window = False
+        panel.overview_label = Mock()
         panel.options, panel.scope_options = Mock(), Mock()
         panel.more_button, panel.progress_label = Mock(), Mock()
         panel.options.winfo_manager.return_value = ''
@@ -197,7 +200,7 @@ class AIReportHeadlessTest(unittest.TestCase):
         panel.view.selection.return_value = ()
         with patch('ledger_viewer.jev_ui.ConsentDialog') as preview, patch('ledger_viewer.jev_ui.ReviewJob') as job, \
              patch('ledger_viewer.jev_ui.get_api_key', return_value='fake'), \
-             patch('ledger_viewer.jev_ui.get_deepseek_key', return_value=''), patch('ledger_viewer.jev_ui.get_bailian_key', return_value=''):
+             patch('ledger_viewer.jev_ui.get_deepseek_key', return_value=''):
             panel.new_batch()
             preview.assert_not_called()
             job.return_value.start.assert_called_once_with(self.store)
@@ -239,7 +242,7 @@ class AIReportHeadlessTest(unittest.TestCase):
         panel._mark_selected()
         panel._join_selected()
         panel.app.mark_voucher_keys.assert_called_once_with(keys)
-        panel.app.workbench.choose_issue.assert_called_once_with(keys)
+        panel.app.workbench.join_selected.assert_called_once_with(keys)
         panel.open_detail.assert_not_called()
         self.assertEqual(dict(self.store.db.execute('SELECT voucher_key,note FROM voucher_marks').fetchall()),
                          {keys[0]: '已有备注', keys[1]: ''})
@@ -247,7 +250,7 @@ class AIReportHeadlessTest(unittest.TestCase):
         panel._mark_selected()
         panel._join_selected()
         panel.app.mark_voucher_keys.assert_called_once()
-        panel.app.workbench.choose_issue.assert_called_once()
+        panel.app.workbench.join_selected.assert_called_once()
 
 
 if __name__ == '__main__':

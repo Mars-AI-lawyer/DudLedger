@@ -1,4 +1,4 @@
-"""Tk desktop interface; Jev networking requires an explicit preview confirmation."""
+"""Tk desktop interface for local ledgers and optional AI review."""
 
 from __future__ import annotations
 
@@ -18,15 +18,12 @@ from . import __version__, DISPLAY_VERSION
 from . import theme
 from .agent_import import handoff_text
 from .import_cascade import redact_error
-from .import_preview import PRIVACY_NOTICE
+from .import_preview import MAX_PREVIEW_ROWS, PRIVACY_NOTICE
 from .import_work import inventory, prepare_sheets, preview_data, requires_background
 from .import_review import review_sheet, suggest_columns
 from .background import BackgroundTasks, Cancelled, check_cancelled
 from .checks import run_checks
 from .deepseek_mapping import delete_api_key as deepseek_delete_api_key, get_api_key as deepseek_get_api_key, key_memory_only as deepseek_memory_only, save_api_key as deepseek_save_api_key, suggest_mapping as deepseek_suggest_mapping
-from .bailian_review import (DEFAULT_ENDPOINT as BAILIAN_ENDPOINT, delete_api_key as bailian_delete_api_key,
-    get_api_key as bailian_get_api_key, key_memory_only as bailian_memory_only,
-    save_api_key as bailian_save_api_key, validate_endpoint as validate_bailian_endpoint)
 from .detail_filters import EntryCondition, FILTER_COLUMNS
 from .shortcuts import VoucherShortcuts, configured_shortcuts, validate_shortcuts, SHORTCUT_LABELS, DEFAULT_SHORTCUTS, event_shortcut
 from .detail_filter_ui import DetailFilterDialog, filter_arrow, heading_column
@@ -40,7 +37,6 @@ from .window_position import center_window
 from .precheck import SEVERITY_CRITICAL, SEVERITY_WARNING, PrecheckStats, precheck
 from .reconciliation import empty_plan, load_plan, save_plan
 from .related_parties import PARTY_ROLES, parse_party_records, party_records_from_file, build_party_index, indexed_party_match
-from .review_providers import PROVIDER_LABELS as REVIEW_PROVIDER_LABELS, preferred_provider
 from .store import ENTRY_SORT_COLUMNS, LedgerStore
 from .table_layout import WorkspaceTableFit
 from .theme import configure_theme
@@ -50,7 +46,7 @@ from .voucher_summary import read_marks, summaries_for_keys
 from .workbench import NoteHub, RightWorkbench, VoucherActions
 from .account_navigation import AccountNavigation
 from . import issue_store
-from .voucher_notes import export_marks_md, list_marks, mark_for_entry, remove_mark, save_mark_by_key, source_account, voucher_key
+from .voucher_notes import export_marks_md, list_marks, mark_for_entry, mark_status, source_locations, remove_mark, save_mark_by_key, source_account, voucher_key
 
 
 FIELD_LABELS = {
@@ -316,23 +312,15 @@ class SettingsDialog(tk.Toplevel):
         self.ai_step_heading = tk.StringVar(value='AI 服务与调用顺序')
         ttk.Label(ai_tab, textvariable=self.ai_step_heading, style='Title.TLabel').pack(anchor='w')
         ttk.Label(ai_tab, text=
-                  "导入账簿：默认由 DeepSeek Flash 识别表头和列映射，也可手动设置。\n凭证抽查：默认百炼优先，也可选择 Jev 优先，DeepSeek Flash 兜底。\n未配置、额度不足或服务不可用时顺延；百炼仅在确认免费可用后启用。",
+                  "导入账簿可用 DeepSeek Flash 识别表头，也可仅在本机处理。\n凭证抽查优先使用 Jev，未配置、额度不足或服务不可用时尝试 DeepSeek Flash。",
                   wraplength=550, justify='left').pack(anchor='w', pady=6)
         self.provider = tk.StringVar(value=PROVIDER_LABELS["deepseek"])
-        preference = ttk.Frame(ai_tab)
-        preference.pack(fill='x', pady=(8, 5))
-        ttk.Label(preference, text='凭证抽查优先模型').pack(side='left')
-        self.review_preferred = tk.StringVar(value=REVIEW_PROVIDER_LABELS[
-            preferred_provider(parent.controller.preferences.get('review_preferred_provider'))])
-        ttk.Combobox(preference, textvariable=self.review_preferred, values=tuple(REVIEW_PROVIDER_LABELS.values()),
-                     state='readonly', width=19).pack(side='left', padx=8)
         provider_tabs = ttk.Notebook(ai_tab)
         provider_tabs.pack(fill='x', pady=5)
-        jev_host, bailian_host, deepseek_host = (ttk.Frame(provider_tabs, padding=8) for _ in range(3))
-        provider_tabs.add(bailian_host, text='阿里百炼决策模型')
+        jev_host, deepseek_host = (ttk.Frame(provider_tabs, padding=8) for _ in range(2))
         provider_tabs.add(jev_host, text='Jev（可选）')
-        provider_tabs.add(deepseek_host, text='DeepSeek · 导入识别')
-        self.deepseek_host, self.bailian_host = deepseek_host, bailian_host
+        provider_tabs.add(deepseek_host, text='DeepSeek · 导入与抽查')
+        self.deepseek_host = deepseek_host
         self.provider_tabs = provider_tabs
         ttk.Button(jev_host, text='打开 Jev 官网申请 API Key（可选）', command=lambda: webbrowser.open('https://console.typesafe.ai/')).pack(anchor='w')
         ttk.Label(jev_host, text="Jev API Key（仅用于凭证尽调筛查）").pack(anchor="w", pady=(7, 0))
@@ -349,7 +337,6 @@ class SettingsDialog(tk.Toplevel):
         self.key_status = tk.StringVar()
         ttk.Label(jev_host, textvariable=self.key_status, foreground=theme.MUTED).pack(anchor="w", pady=(4, 0))
         self._refresh_key_status()
-        self._build_bailian_settings(bailian_host)
         ttk.Button(deepseek_host, text='打开 DeepSeek 开放平台申请 API Key', command=lambda: webbrowser.open('https://platform.deepseek.com/api_keys')).pack(anchor='w')
         ttk.Label(deepseek_host, text='用于导入识别，也用于凭证抽查兜底；API 调用费用以平台账户为准。', wraplength=510).pack(anchor='w', pady=4)
         ttk.Label(deepseek_host, text="DeepSeek API Key").pack(anchor="w", pady=(7, 0))
@@ -367,8 +354,8 @@ class SettingsDialog(tk.Toplevel):
         ttk.Label(deepseek_host, textvariable=self.deepseek_status, foreground=theme.MUTED).pack(anchor="w", pady=(4, 0))
         self._refresh_deepseek_status()
         self.show_key = tk.BooleanVar(value=False)
-        ttk.Checkbutton(ai_tab, text="显示明文（三个密钥）", variable=self.show_key, command=self._toggle_key_visible).pack(anchor="w", pady=(2, 0))
-        jev_actions = ttk.Frame(ai_tab)
+        ttk.Checkbutton(ai_tab, text="显示密钥明文", variable=self.show_key, command=self._toggle_key_visible).pack(anchor="w", pady=(2, 0))
+        jev_actions = ttk.Frame(jev_host)
         jev_actions.pack(fill="x", pady=6)
         from .jev_ui import launch_connection_test
         ttk.Button(jev_actions, text="测试 Jev（虚构内容）", command=lambda: launch_connection_test(self, self.key_status)).pack(side="left")
@@ -391,14 +378,14 @@ class SettingsDialog(tk.Toplevel):
             "避免遗漏仍保存在日志中的修改。"), style="Hint.TLabel", wraplength=550, justify="left")
         footer = ttk.Frame(self, padding=(16, 8))
         footer.pack(fill='x')
-        self.finish_button = ttk.Button(footer, text="保存并完成", command=self._finish, style='Primary.TButton')
+        self.finish_button = ttk.Button(footer, text="关闭", command=self._finish_if_dirty, style='Primary.TButton')
         self.finish_button.pack(side='right')
-        ttk.Button(footer, text='取消', command=self._request_close).pack(side='right', padx=(0, 6))
-        ttk.Label(footer, text='偏好即时生效；快捷键与 AI 配置保存后生效。', style='Hint.TLabel').pack(side='left')
+        self.discard_button = ttk.Button(footer, text='放弃未保存项', command=self.destroy)
+        ttk.Label(footer, text='偏好已即时应用，关闭不会撤销。', style='Hint.TLabel').pack(side='left')
         self._initial_deferred = self._deferred_state()
-        for variable in (*self.shortcut_vars.values(), self.api_key, self.deepseek_key, self.bailian_key,
-                         self.bailian_endpoint, self.bailian_free_confirmed, self.review_preferred):
+        for variable in (*self.shortcut_vars.values(), self.api_key, self.deepseek_key):
             variable.trace_add('write', lambda *_: self._refresh_dirty())
+        self._refresh_dirty()
         if ai:
             tabs.select(ai_host)
             provider_tabs.select(deepseek_host)
@@ -410,14 +397,21 @@ class SettingsDialog(tk.Toplevel):
         return {
             'shortcuts': {key: var.get() for key, var in self.shortcut_vars.items()},
             'api_key': self.api_key.get(), 'deepseek_key': self.deepseek_key.get(),
-            'bailian_key': self.bailian_key.get(), 'bailian_endpoint': self.bailian_endpoint.get(),
-            'bailian_free_confirmed': self.bailian_free_confirmed.get(),
-            'review_preferred_provider': self.review_preferred.get(),
         }
 
     def _refresh_dirty(self):
         self.dirty = self._deferred_state() != self._initial_deferred
-        self.finish_button.configure(text='保存并完成' if self.dirty else '完成')
+        self.finish_button.configure(text='保存更改' if self.dirty else '关闭')
+        if self.dirty:
+            self.discard_button.pack(side='right', padx=(0, 6))
+        else:
+            self.discard_button.pack_forget()
+
+    def _finish_if_dirty(self):
+        if self.dirty:
+            self._finish()
+        else:
+            self.destroy()
 
     def _request_close(self):
         self._stop_shortcut_recording()
@@ -487,68 +481,6 @@ class SettingsDialog(tk.Toplevel):
         self.storage_help.pack_forget() if expanded else self.storage_help.pack(anchor="w", pady=(5, 0))
         self.storage_toggle.configure(text=("›" if expanded else "⌄") + " 账套辅助文件说明")
 
-    def _build_bailian_settings(self, host):
-        ttk.Button(host, text='打开百炼决策模型申请与使用说明', command=lambda: webbrowser.open('https://help.aliyun.com/zh/model-studio/decision-model-api')).pack(anchor='w')
-        links = ttk.Frame(host)
-        links.pack(fill='x', pady=3)
-        ttk.Button(links, text='百炼控制台 · 申请密钥', command=lambda: webbrowser.open('https://bailian.console.aliyun.com/')).pack(side='left')
-        ttk.Button(links, text='查看限时免费政策', command=lambda: webbrowser.open('https://help.aliyun.com/zh/model-studio/decision-model-preview/')).pack(side='left', padx=5)
-        ttk.Button(host, text='专属地址与 API Key 配置说明', command=lambda: webbrowser.open('https://docs.bailian.console.aliyun.com/zh/model-studio/regions#h2_migrate_domain')).pack(anchor='w', pady=3)
-        ttk.Label(host, text='百炼 API Key（decision-model-preview）').pack(anchor='w')
-        self.bailian_key = tk.StringVar(value=bailian_get_api_key())
-        row = ttk.Frame(host)
-        row.pack(fill='x', pady=5)
-        self.bailian_entry = ttk.Entry(row, textvariable=self.bailian_key, show='•', width=29)
-        self.bailian_entry.pack(side='left', fill='x', expand=True)
-        ttk.Button(row, text='保存密钥', command=self._save_bailian_key).pack(side='left', padx=5)
-        ttk.Button(row, text='删除密钥', command=self._delete_bailian_key).pack(side='left')
-        self.bailian_status = tk.StringVar()
-        ttk.Label(host, textvariable=self.bailian_status, foreground=theme.INK_SOFT).pack(anchor='w')
-        self._refresh_bailian_status()
-        ttk.Label(host, text='决策接口地址（默认北京试用域名；可改为控制台的业务空间专属地址）').pack(anchor='w', pady=(6, 0))
-        self.bailian_endpoint = tk.StringVar(value=self.parent.controller.preferences.get('bailian_endpoint', BAILIAN_ENDPOINT))
-        ttk.Entry(host, textvariable=self.bailian_endpoint).pack(fill='x', pady=4)
-        ttk.Button(host, text='测试百炼连接（虚构内容）', command=self._test_bailian_connection).pack(anchor='w', pady=4)
-        self.bailian_free_confirmed = tk.BooleanVar(value=self.parent.controller.preferences.get('bailian_free_confirmed') is True)
-        ttk.Checkbutton(host, text='我已确认该模型当前限时免费，启用百炼', variable=self.bailian_free_confirmed).pack(anchor='w', pady=4)
-        ttk.Label(host, text='官方目前标注“限时免费”，开通资格和期限以平台为准。程序无法查询计费状态；未勾选时跳过百炼。免费条件变化后请取消勾选；控制台如提供“免费额度用完即停”，建议开启。', foreground=theme.INK_SOFT, wraplength=510).pack(anchor='w')
-
-    def _test_bailian_connection(self):
-        if not self.bailian_free_confirmed.get():
-            self.bailian_status.set('请先核实官方免费政策，再勾选启用百炼。')
-            return
-        from .jev_ui import launch_connection_test
-        launch_connection_test(self, self.bailian_status, provider='bailian',
-                               api_key=self.bailian_key.get(), endpoint=self.bailian_endpoint.get())
-
-    def _refresh_bailian_status(self):
-        self.bailian_status.set(('密钥仅保留在本次运行内存' if bailian_memory_only() else '密钥已保存到系统安全凭据库') if bailian_get_api_key() else '尚未保存百炼密钥')
-
-    def _save_bailian_key(self):
-        try:
-            bailian_save_api_key(self.bailian_key.get())
-        except Exception as exc:
-            messagebox.showerror('保存失败', str(exc), parent=self)
-            return False
-        self.bailian_key.set(bailian_get_api_key())
-        self._refresh_bailian_status()
-        if hasattr(self, '_initial_deferred'):
-            self._initial_deferred['bailian_key'] = self.bailian_key.get()
-            self._refresh_dirty()
-        return True
-
-    def _delete_bailian_key(self):
-        try:
-            bailian_delete_api_key()
-        except Exception as exc:
-            messagebox.showerror('删除失败', str(exc), parent=self)
-            return
-        self.bailian_key.set('')
-        self._refresh_bailian_status()
-        if hasattr(self, '_initial_deferred'):
-            self._initial_deferred['bailian_key'] = ''
-            self._refresh_dirty()
-
     def _save_mode(self) -> None:
         if self.parent.store:
             self.parent.store.save_setting("voucher_open_mode", self.mode.get())
@@ -574,7 +506,6 @@ class SettingsDialog(tk.Toplevel):
         show = "" if self.show_key.get() else "•"
         self.key_entry.configure(show=show)
         self.deepseek_entry.configure(show=show)
-        self.bailian_entry.configure(show=show)
 
     def _save_api_key(self) -> bool:
         try:
@@ -609,20 +540,11 @@ class SettingsDialog(tk.Toplevel):
             messagebox.showerror('快捷键无效', str(exc), parent=self)
             return
         self._stop_shortcut_recording()
-        try:
-            endpoint = validate_bailian_endpoint(self.bailian_endpoint.get())
-        except ValueError as exc:
-            messagebox.showerror('百炼地址无效', str(exc), parent=self)
-            return
         if self.api_key.get() and self.api_key.get() != get_api_key() and not self._save_api_key():
             return
         if self.deepseek_key.get() and self.deepseek_key.get() != deepseek_get_api_key() and not self._save_deepseek_key():
             return
-        if self.bailian_key.get() and self.bailian_key.get() != bailian_get_api_key() and not self._save_bailian_key():
-            return
-        self.parent.controller.preferences.update(voucher_shortcuts=shortcuts, bailian_endpoint=endpoint,
-            review_preferred_provider=next((key for key, label in REVIEW_PROVIDER_LABELS.items()
-                if label == self.review_preferred.get()), 'bailian'), bailian_free_confirmed=self.bailian_free_confirmed.get())
+        self.parent.controller.preferences.update(voucher_shortcuts=shortcuts)
         self.parent.controller._save_preferences()
         self._initial_deferred = self._deferred_state()
         self.dirty = False
@@ -736,7 +658,7 @@ class RelatedPartiesPanel(ttk.Frame):
         self.columnconfigure(0, weight=1)
         self.rowconfigure(1, weight=1)
         notice = ttk.Label(self, text="手动输入只需名称与关系。AI 抽查时，当前账套名单中的名称、别名、身份及“与目标公司关系”"
-            "会随凭证发送到本次使用的模型（百炼、Jev 或 DeepSeek），备注不发送。"
+            "会随凭证发送到本次使用的模型（Jev 或 DeepSeek），备注不发送。"
             "名单用于识别交易主体与关联资金往来；客户、供应商等不会仅因入选名单就被认定为关联方。",
             foreground=theme.MUTED, wraplength=620, justify="left")
         notice.grid(row=0, column=0, sticky="ew")
@@ -910,7 +832,7 @@ class ReconciliationDialog(tk.Toplevel):
         ttk.Entry(period_row, textvariable=self.period_var, width=5).pack(side="left", padx=5)
         ttk.Label(period_row, text="利润表金额列也按此期间比较；累计列请先确认对应口径。", foreground=theme.MUTED).pack(side="left", padx=16)
         ttk.Label(body, text="参与核对的明细来源（可多选）").pack(anchor="w")
-        self.entry_list = tk.Listbox(body, selectmode="multiple", exportselection=False, height=4)
+        self.entry_list = tk.Listbox(body, selectmode="multiple", exportselection=False, height=3)
         self.entry_list.pack(fill="x", pady=(3, 8))
         for index, source in enumerate(self.entry_rows):
             self.entry_list.insert("end", f'{source["id"]}: {source["filename"]}/{source["sheet"]}')
@@ -921,7 +843,7 @@ class ReconciliationDialog(tk.Toplevel):
             row.pack(fill="x", pady=3)
             ttk.Label(row, text=label, width=11).pack(side="left")
             variable = self.balance_var if kind == "balance" else self.report_vars[kind]
-            combo = ttk.Combobox(row, textvariable=variable, values=list(self.source_options[kind]), state="readonly", width=55)
+            combo = ttk.Combobox(row, textvariable=variable, values=list(self.source_options[kind]), state="readonly", width=20)
             combo.pack(side="left", fill="x", expand=True)
             if kind in REPORT_KINDS:
                 combo.bind("<<ComboboxSelected>>", lambda _event, report_kind=kind: (self._refresh_amount_choices(report_kind), self._refresh_rows()))
@@ -929,12 +851,19 @@ class ReconciliationDialog(tk.Toplevel):
                 amount_combo = ttk.Combobox(row, textvariable=self.amount_vars[kind], state="readonly", width=19)
                 amount_combo.pack(side="left")
                 self.amount_combos[kind] = amount_combo
-        ttk.Separator(body).pack(fill="x", pady=10)
-        ttk.Label(body, text="报表项目与科目对应（不自动匹配，也不自动合并父子科目）").pack(anchor="w")
-        editor = ttk.Frame(body)
+        ttk.Separator(body).pack(fill="x", pady=4)
+        self.mapping_toggle = ttk.Button(body, command=self._toggle_mapping, style="Ghost.TButton")
+        self.mapping_toggle.pack(anchor="w")
+        footer = ttk.Frame(body)
+        footer.pack(side='bottom', fill='x', pady=(5, 0))
+        self.mapping_editor = editor = ttk.Frame(body)
         editor.pack(fill="both", expand=True, pady=5)
+        editor.columnconfigure(0, weight=5)
+        editor.columnconfigure(1, weight=4)
+        editor.rowconfigure(0, weight=1)
         left = ttk.Frame(editor)
-        left.pack(side="left", fill="both", expand=True)
+        left.grid(row=0, column=0, sticky="nsew")
+        left.pack_propagate(False)
         controls = ttk.Frame(left)
         controls.pack(fill="x")
         ttk.Combobox(controls, textvariable=self.map_kind, values=list(self.LABELS.values()), state="readonly", width=18).pack(side="left")
@@ -948,25 +877,64 @@ class ReconciliationDialog(tk.Toplevel):
         for row in self.account_rows:
             self.account_list.insert("end", f'{row["code"]} {row["name"]}'.strip())
         action = ttk.Frame(left)
-        action.pack(fill="x", pady=(5, 0))
-        ttk.Label(action, text="取值方向").pack(side="left")
+        action.pack(side="bottom", fill="x", before=self.account_list, pady=(5, 0))
+        self.direction_example = ttk.Label(left, style="Hint.TLabel")
+        self.direction_example.pack(side="bottom", anchor="w", before=self.account_list)
+        self.direction.trace_add("write", self._direction_example)
+        self.account_list.bind("<<ListboxSelect>>", self._direction_example)
+        self._direction_example()
+        ttk.Label(action, text="方向").pack(side="left")
         ttk.Radiobutton(action, text="借方－贷方", variable=self.direction, value="debit").pack(side="left", padx=6)
         ttk.Radiobutton(action, text="贷方－借方", variable=self.direction, value="credit").pack(side="left", padx=6)
-        ttk.Button(action, text="添加／更新对应", command=self._add_mapping).pack(side="right")
+        ttk.Button(action, text="更新对应", width=0, command=self._add_mapping).pack(side="right")
         right = ttk.Frame(editor)
-        right.pack(side="left", fill="both", expand=True, padx=(12, 0))
+        right.grid(row=0, column=1, sticky="nsew", padx=(12, 0))
+        right.pack_propagate(False)
         ttk.Label(right, text="已确认对应").pack(anchor="w")
         self.mapping_view = ttk.Treeview(right, columns=("report", "item", "accounts", "direction"), show="headings", height=11)
         for key, title, width in (("report", "报表", 95), ("item", "项目／原行", 165), ("accounts", "科目", 210), ("direction", "方向", 85)):
             self.mapping_view.heading(key, text=title)
             self.mapping_view.column(key, width=width, stretch=key == "accounts")
-        self.mapping_view.pack(fill="both", expand=True)
         self.mapping_view.bind("<<TreeviewSelect>>", self._choose_mapping)
         ttk.Button(right, text="删除所选对应", command=self._remove_mapping).pack(anchor="e", pady=(5, 0))
-        footer = ttk.Frame(body)
-        footer.pack(fill="x", pady=(8, 0))
-        ttk.Button(footer, text="取消", command=self.destroy).pack(side="right", padx=(6, 0))
-        ttk.Button(footer, text="保存并核对", command=self._save).pack(side="right")
+        xscroll = ttk.Scrollbar(right, orient="horizontal", command=self.mapping_view.xview)
+        self.mapping_view.configure(xscrollcommand=xscroll.set)
+        xscroll.pack(side="bottom", fill="x")
+        yscroll = ttk.Scrollbar(right, orient="vertical", command=self.mapping_view.yview)
+        self.mapping_view.configure(yscrollcommand=yscroll.set)
+        yscroll.pack(side="right", fill="y")
+        self.mapping_view.pack(fill="both", expand=True)
+        ttk.Button(footer, text="取消", width=0, command=self.destroy).pack(side="right", padx=(6, 0))
+        self.mapping_footer = footer
+        ttk.Button(footer, text="保存并核对", width=0, style="Accent.TButton", command=self._save).pack(side="right")
+        self.scope_hint = ttk.Label(footer, style="Hint.TLabel", wraplength=540)
+        self.scope_hint.pack(side="left")
+        self.entry_list.bind("<<ListboxSelect>>", self._update_scope_hint)
+        for var in (self.year_var, self.period_var, self.balance_var, *self.report_vars.values(), *self.amount_vars.values()):
+            var.trace_add("write", self._update_scope_hint)
+        self._update_scope_hint()
+
+    def _direction_example(self, *_):
+        count = len(self.account_list.curselection())
+        formula = "100 − 30 = 70" if self.direction.get() == "debit" else "30 − 100 = −70"
+        self.direction_example.configure(text=f"已选 {count} 个科目 · 示例：借 100、贷 30，取值 {formula}")
+
+    def _toggle_mapping(self):
+        if self.mapping_editor.winfo_manager():
+            self.mapping_editor.pack_forget()
+        else:
+            self.mapping_editor.pack(fill="both", expand=True, pady=5)
+        self._update_scope_hint()
+
+    def _update_scope_hint(self, *_):
+        active = sum(m.get('source_id') == self._selected_source(m['kind']) for m in self.mappings)
+        arrow = '▾' if self.mapping_editor.winfo_manager() else '▸'
+        self.mapping_toggle.configure(text=f'{arrow} 报表项目与科目对应（{active} 项） · 手动对应，不合并父子科目')
+        amounts = ' / '.join(v.get() for k, v in self.amount_vars.items() if self._selected_source(k))
+        sources = sum(bool(self._selected_source(k)) for k in ('balance', *REPORT_KINDS))
+        period = " ".join(value + unit for value, unit in ((self.year_var.get(), "年"), (self.period_var.get(), "期")) if value)
+        self.scope_hint.configure(text=f"{period or '未选期间'} · "
+            f"{len(self.entry_list.curselection())} 份明细 · {sources} 份余额表及报表 · {active} 项对应  {amounts}")
 
     def _refresh_rows(self) -> None:
         kind = next((code for code, label in self.LABELS.items() if label == self.map_kind.get()), "balance_sheet")
@@ -1000,6 +968,7 @@ class ReconciliationDialog(tk.Toplevel):
         self.amount_vars[kind].set(next((label for label, number in options.items() if number == desired), next(iter(options), "")))
 
     def _refresh_mappings(self) -> None:
+        self._update_scope_hint()
         self.mapping_view.delete(*self.mapping_view.get_children())
         for index, mapping in enumerate(self.mappings):
             source = self.sources.get(mapping.get("source_id"))
@@ -1079,6 +1048,14 @@ class PrecheckDetailWindow(tk.Toplevel):
         self.transient(parent.winfo_toplevel())
         body = ttk.Frame(self, padding=12)
         body.pack(fill="both", expand=True)
+        for label, field in (("原始路径", "original_path"), ("SHA-256", "sha256")):
+            row = ttk.Frame(body)
+            row.pack(fill="x")
+            ttk.Label(row, text=label, width=10).pack(side="left")
+            entry = ttk.Entry(row)
+            entry.insert(0, source[field] or "")
+            entry.configure(state="readonly")
+            entry.pack(side="left", fill="x", expand=True)
         if record is None:
             ttk.Label(body, text="这条导入记录来自旧版导入，没有保存预检报告；它保持原样，不追认已通过新校验。",
                 foreground=theme.MUTED, wraplength=760).pack(anchor="w")
@@ -1198,8 +1175,9 @@ class ImportDialog(tk.Toplevel):
         ttk.Entry(header_actions, textvariable=self.header, width=5).pack(side="left", padx=6)
         ttk.Button(header_actions, text="按行号读取表头", command=self._read_header).pack(side="left", padx=5)
         self.ai_button = ttk.Button(header_actions, text="AI 建议列（可选）", command=self._offer_ai)
-        self.ai_button.pack(side="right")
-        ttk.Button(header_actions, text="复制给我的 Agent", command=lambda: copy_agent_task(self, [(self.path, self.sheet.get())])).pack(side="right", padx=5)
+        if not self.on_save:
+            self.ai_button.pack(side="right")
+            ttk.Button(header_actions, text="复制给我的 Agent", command=lambda: copy_agent_task(self, [(self.path, self.sheet.get())])).pack(side="right", padx=5)
         ttk.Label(top, text="先看原表，再确认每个字段对应的列。〔空〕与原表的 0 分开显示。", foreground=theme.MUTED).pack(anchor="w", pady=(8, 0))
         self.preview = tk.Text(self, height=5, wrap="none", state="disabled", font="TkFixedFont")
         self.preview.pack(fill="x", padx=12, pady=8)
@@ -1237,7 +1215,7 @@ class ImportDialog(tk.Toplevel):
         api_key = get_key()
         if not api_key:
             self.grab_release()
-            settings = SettingsDialog(self.parent)
+            settings = SettingsDialog(self.parent, ai=True)
             self.wait_window(settings)
             if not self.winfo_exists():
                 return
@@ -1501,15 +1479,17 @@ class ImportDialog(tk.Toplevel):
 
 
 class BatchImportDialog(tk.Toplevel):
+    AI_HINT = f"DeepSeek 只接收每张表前 {MAX_PREVIEW_ROWS} 行的样本和合并位置，可能含真实账目。整表预检在本机完成。"
+
     LABELS = {"entry": "明细账／序时账", "balance": "科目余额表", "balance_sheet": "资产负债表", "income_statement": "利润表"}
 
-    def __init__(self, parent: "App", paths: list[Path]):
+    def __init__(self, parent: "App", paths: list[Path], *, local_only=False):
         super().__init__(parent)
         self.parent = parent
         self.items, self.skipped, self.item_status = [], [], {}
         self.selected, self.manual, self.completed = set(), set(), set()
         self.reviews, self.review_errors = {}, {}
-        self.local_mode = False
+        self.local_mode = local_only
         self.ai_running = self.working = False
         self.ai_cancel, self.stop_requested = Event(), Event()
         self.tasks = BackgroundTasks(self)
@@ -1522,7 +1502,7 @@ class BatchImportDialog(tk.Toplevel):
             if not self.items and not self.skipped:
                 self.destroy()
                 return
-        self.title("导入表格 · AI 辅助识别")
+        self.title("导入表格 · 仅本机" if local_only else "导入表格 · AI 辅助识别")
         width = min(1020, self.winfo_screenwidth() - 80)
         height = min(760, self.winfo_screenheight() - 120)
         self.geometry(f"{width}x{height}")
@@ -1530,52 +1510,46 @@ class BatchImportDialog(tk.Toplevel):
         self.transient(parent)
         body = ttk.Frame(self, padding=12)
         body.pack(fill="both", expand=True)
-        ttk.Label(body, text='1  选择工作表   →   2  识别与预检   →   3  确认导入', style='Title.TLabel').pack(anchor='w', pady=(0, 5))
-        ttk.Label(body, text="自动识别表头和字段，预检通过后点击“确认导入”；需要调整时可打开“手动设置”。", wraplength=600).pack(anchor="w")
-        self.ai_hint = ttk.Label(body, text="默认由 DeepSeek Flash 分析前 20 行及合并单元格，可能包含真实账目；整表预检和导入留在本机。", foreground=theme.MUTED, wraplength=600)
-        self.ai_hint.pack(fill="x", pady=(4, 8))
-        self.ai_progress = ttk.Progressbar(body, mode="determinate")
-        self.ai_status = tk.StringVar(value="正在准备 AI 识别与本机预检…")
-        status_label = ttk.Label(body, textvariable=self.ai_status, foreground=theme.MUTED, wraplength=650)
-        status_label.pack(fill="x", pady=(0, 6))
+        self.ai_status = tk.StringVar(value="正在读取工作表…")
+        status_label = ttk.Label(body, textvariable=self.ai_status, style="Title.TLabel", wraplength=650)
+        status_label.pack(fill="x")
         status_label.bind("<Configure>", lambda event: status_label.configure(wraplength=max(200, event.width - 8)))
+        self.ai_hint = ttk.Label(body, text="仅在本机处理。双击工作表可手动设置表头和列。" if local_only else self.AI_HINT, foreground=theme.MUTED, wraplength=650)
+        self.ai_hint.pack(fill="x", pady=(4, 8))
+        self.key_row = ttk.Frame(body)
+        self.key_entry = ttk.Entry(self.key_row, show="•", width=24)
+        self.key_entry.pack(side="left", fill="x", expand=True)
+        self.key_entry.bind("<Return>", lambda event: self._save_import_key())
+        ttk.Button(self.key_row, text="申请 API Key", style="Quiet.TButton",
+                   command=lambda: webbrowser.open("https://platform.deepseek.com/api_keys")).pack(side="left", padx=6)
+        self.settings_button = ttk.Button(self.key_row, text="保存并识别", style="Accent.TButton",
+                                          command=self._save_import_key)
+        self.settings_button.pack(side="right")
+        ttk.Button(self.key_row, text="仅在本机识别", command=self._use_local_mode).pack(side="right", padx=4)
+        self.ai_progress = ttk.Progressbar(body, mode="determinate")
         footer = ttk.Frame(body)
         footer.pack(side="bottom", fill="x", pady=(10, 0))
-        primary = ttk.Frame(footer)
-        primary.pack(fill="x")
-        self.cancel_button = ttk.Button(primary, text="关闭", command=self._close)
+        self.cancel_button = ttk.Button(footer, text="关闭", command=self._close)
         self.cancel_button.pack(side="right", padx=(6, 0))
-        self.import_button = ttk.Button(primary, text="确认导入", style="Accent.TButton", command=self._import_selected, state="disabled")
-        self.import_button.pack(side="right")
-        self.agent_button = ttk.Button(primary, text="需要协助", style='Quiet.TButton', command=self._copy_agent)
-        self.agent_button.pack(side="left")
-        secondary = ttk.Frame(footer)
-        secondary.pack(fill="x", pady=(6, 0))
-        self.edit_button = ttk.Menubutton(secondary, text="手动设置…")
-        menu = tk.Menu(self.edit_button, tearoff=False)
-        menu.add_command(label="调整当前工作表的列…", command=self._edit_current)
-        menu.add_command(label="切换为本地／手动识别", command=self._use_local_mode)
-        self.edit_button.configure(menu=menu)
+        self.import_button = ttk.Button(footer, text="确认导入", style="Accent.TButton", command=self._import_selected, state="disabled")
+        self.agent_button = ttk.Button(footer, text="复制提示词给我的 Agent", command=self._copy_agent)
+        self.edit_button = ttk.Menubutton(footer, text="更多", width=0)
+        self.menu = tk.Menu(self.edit_button, tearoff=False)
+        self.edit_button.configure(menu=self.menu)
         self.edit_button.pack(side="left")
-        self.ai_button = ttk.Button(secondary, text='AI 辅助识别', style='Quiet.TButton', command=self._use_ai_mode)
-        self.ai_button.pack(side='left', padx=(8, 0))
-        self.retry_button = ttk.Button(secondary, text="重新预检", style="Quiet.TButton", command=self._retry_review)
-        self.retry_button.pack(side="left", padx=12)
-        self.settings_button = ttk.Button(secondary, text="设置 AI", style="Quiet.TButton", command=self._configure_ai)
-        self.settings_button.pack(side="left")
-        detail_holder = ttk.LabelFrame(body, text="当前工作表的建议与预检", padding=6)
-        detail_holder.pack(side="bottom", fill="both", pady=(8, 0))
-        self.detail = tk.Text(detail_holder, height=7, width=1, wrap="word", state="disabled", relief="flat")
-        detail_scroll = ttk.Scrollbar(detail_holder, orient="vertical", command=self.detail.yview)
+        self.detail_holder = ttk.LabelFrame(body, text="选中工作表的详情", padding=6)
+        self.detail = tk.Text(self.detail_holder, height=6, width=1, wrap="word", state="disabled", relief="flat")
+        detail_scroll = ttk.Scrollbar(self.detail_holder, orient="vertical", command=self.detail.yview)
         self.detail.configure(yscrollcommand=detail_scroll.set)
         detail_scroll.pack(side="right", fill="y")
         self.detail.pack(fill="both", expand=True)
         self.view = tree(body, [("selected", "导入", 50), ("file", "文件", 170),
-            ("sheet", "工作表", 130), ("kind", "类型", 140), ("state", "审查结果", 260)])
+            ("sheet", "工作表", 130), ("kind", "类型", 140), ("state", "导入状态", 260)])
         self.view.configure(height=5)
         self.selected = set(range(len(self.items)))
         for index in range(len(self.items)):
             self._render_item(index)
+        self._update_controls()
         self.view.bind("<Button-1>", self._toggle_item)
         self.view.bind("<Double-1>", self._edit_current)
         self.view.bind("<<TreeviewSelect>>", self._show_sheet_status)
@@ -1617,15 +1591,51 @@ class BatchImportDialog(tk.Toplevel):
     def _update_controls(self):
         busy = self.working or self.ai_running
         ready = bool(self.selected) and all(i in self.reviews and self.reviews[i].ready for i in self.selected)
-        self.import_button.configure(state="normal" if ready and not busy and not self._editor else "disabled")
-        self.agent_button.configure(state="normal" if self.selected and not self.working else "disabled")
+        idle = not busy and not self._editor
         failed = any(i in self.review_errors or (i in self.reviews and not self.reviews[i].ready) for i in self.selected)
-        self.agent_button.configure(style="TButton")
-        self.edit_button.configure(state="disabled" if self.working else "normal")
-        self.retry_button.configure(state="disabled" if busy or not self.selected or self._editor else "normal")
-        self.settings_button.configure(state="disabled" if busy or self._editor else "normal")
-        self.ai_button.configure(state='disabled' if busy or self._editor or not self.local_mode else 'normal')
+        self.import_button.configure(text=f"确认导入（{len(self.selected)} 张表）", state="normal" if ready and idle else "disabled")
+        self.import_button.pack_forget()
+        self.agent_button.pack_forget()
+        self.key_row.pack_forget()
+        self.detail_holder.pack_forget()
+        if idle and self._needs_key:
+            self.key_row.pack(fill="x", before=self.view.master, pady=(0, 10))
+        if idle and (self.skipped or ((ready or failed) and not self._needs_key)):
+            self.detail_holder.pack(side="bottom", fill="x", before=self.view.master, pady=(8, 0))
+        if idle and ready:
+            self.import_button.pack(side="right")
+        elif idle and (failed or self._needs_key):
+            self.agent_button.configure(style="Quiet.TButton" if self._needs_key else "Accent.TButton")
+            self.agent_button.pack(side="right")
+
+        self.menu.delete(0, "end")
+        self.menu.add_command(label="手动设置当前表…", command=self._edit_current)
+        if self.local_mode:
+            self.menu.add_command(label="改用 DeepSeek 识别", command=self._use_ai_mode)
+        else:
+            self.menu.add_command(label="仅用本地规则识别", command=self._use_local_mode)
+        if idle and failed and not self._needs_key:
+            self.menu.add_command(label="重试未通过的表", command=self._retry_review)
+            if not self.local_mode:
+                self.menu.add_command(label="修改 DeepSeek API Key…", command=self._configure_ai)
+        if idle and ready:
+            self.menu.add_command(label="复制提示词给我的 Agent", command=self._copy_agent)
+        self.edit_button.configure(state="disabled" if self.working or self._editor or not self.items else "normal")
         self.cancel_button.configure(text="停止" if self.working else "关闭", state="normal")
+
+    def _save_import_key(self):
+        if not self._needs_key or self.working or self.ai_running or self._editor:
+            return
+        try:
+            deepseek_save_api_key(self.key_entry.get())
+        except ValueError:
+            self.ai_status.set("请粘贴有效的 DeepSeek API Key，密钥中不能有空格。")
+            self.key_entry.focus_set()
+            return
+        self.key_entry.delete(0, "end")
+        if deepseek_memory_only():
+            messagebox.showinfo("仅本次有效", "系统凭据库不可用，关闭软件后需重新填写密钥。", parent=self)
+        self._start_review()
 
     def _inventory_ready(self, result):
         self.items, self.skipped, self.item_status = result
@@ -1672,36 +1682,29 @@ class BatchImportDialog(tk.Toplevel):
             return
         self._cancel_review()
         self.local_mode = True
+        self.key_entry.delete(0, "end")
         self.title('导入表格 · 本地／手动识别')
         self.reviews.clear()
         self.review_errors.clear()
-        self.ai_hint.configure(text="手动模式：仅用本地规则和手动设置；不会发送表头。")
+        self.ai_hint.configure(text="当前仅在本机处理。双击工作表可手动设置表头和列。")
         self._start_review()
 
     def _use_ai_mode(self):
         if self.working or not self.local_mode:
             return
-        _, _suggest, get_key = ai_tools(self.parent.controller)
-        try:
-            has_key = bool(get_key())
-        except Exception:
-            has_key = False
         self._cancel_review()
         self.local_mode = False
         self.title('导入表格 · AI 辅助识别')
         self.reviews = {i: review for i, review in self.reviews.items() if i in self.manual}
         self.review_errors.clear()
-        self.ai_hint.configure(text="DeepSeek Flash 默认分析前 20 行及合并单元格，可能包含真实账目；整表预检留在本机。")
-        if has_key:
-            self._start_review()
-        else:
-            self._configure_ai()
+        self.ai_hint.configure(text=self.AI_HINT)
+        self._start_review()
 
     def _configure_ai(self):
         if self.working or self.ai_running or self._editor:
             return
         self.grab_release()
-        settings = SettingsDialog(self.parent)
+        settings = SettingsDialog(self.parent, ai=True)
         self.wait_window(settings)
         if self.winfo_exists():
             self.grab_set()
@@ -1732,9 +1735,6 @@ class BatchImportDialog(tk.Toplevel):
                 api_key = ""
             if not api_key:
                 self._needs_key = True
-                for i in pending:
-                    if i not in self.manual:
-                        self.review_errors[i] = "尚未设置 AI；点击“设置 AI”，或从“手动设置”切换为本地识别。"
                 pending = [i for i in pending if i in self.manual]
         if not pending:
             self._review_finished()
@@ -1757,13 +1757,13 @@ class BatchImportDialog(tk.Toplevel):
         index, *rest = pending
         path, sheet, spec = self.items[index]
         local = self.local_mode or index in self.manual
-        self.item_status[index] = "正在本机预检…" if local else "AI 正在审查表头…"
+        self.item_status[index] = "正在本机预检…" if local else "正在识别表头…"
         self._render_item(index)
-        self.ai_status.set(f"正在审查 {path.name}/{sheet}；已完成 {done} 张。")
+        self.ai_status.set(f"正在处理第 {done + 1} / {done + len(pending)} 张表…")
 
         def work(stop, report):
             if local and spec is None:
-                raise ValueError("本地规则无法识别，请从“手动设置…”调整当前表。")
+                raise ValueError("本地规则无法识别，请在“更多”中手动设置当前表。")
             return review_sheet(path, sheet, stop, report, suggest=suggest, api_key=api_key,
                                 manual_spec=spec if local else None)
 
@@ -1786,18 +1786,27 @@ class BatchImportDialog(tk.Toplevel):
         for index in range(len(self.items)):
             self._render_item(index)
         ready = sum(i in self.reviews and self.reviews[i].ready for i in self.selected)
-        if not self.selected:
+        if not self.items:
+            summary = "未能读取工作表，请检查文件后重新选择。"
+        elif not self.selected:
             summary = "请勾选要导入的工作表。"
+        elif self._needs_key:
+            summary = "可直接在本机识别，或填写 DeepSeek API Key"
         elif ready == len(self.selected):
             count = sum(self.reviews[i].report.stats.imported_rows for i in self.selected)
-            summary = f"所选 {ready} 张表全部通过，拟导入 {count:,} 行；查看建议后点击“确认导入”。"
+            summary = f"{ready} 张表预检通过，共 {count:,} 行。核对后确认导入。"
         else:
-            summary = f"{ready} / {len(self.selected)} 张表已通过；整批尚未导入。可复制提示词给 Agent，或取消勾选问题表。"
+            summary = f"{len(self.selected) - ready} 张表未通过。请复制提示词交给自己的 Agent，或在“更多”中手动设置。"
+            problem = next(i for i in sorted(self.selected) if i not in self.reviews or not self.reviews[i].ready)
+            self.view.selection_set(str(problem))
+            self.view.see(str(problem))
         if self.skipped:
-            summary += " 读取失败：" + "；".join(self.skipped)
+            summary += f" 另有 {len(self.skipped)} 项读取失败。"
         self.ai_status.set(summary)
         self._update_controls()
         self._show_sheet_status()
+        if self._needs_key:
+            self.key_entry.focus_set()
 
     def _render_item(self, index):
         path, sheet, spec = self.items[index]
@@ -1807,7 +1816,9 @@ class BatchImportDialog(tk.Toplevel):
             if review:
                 state = (f"可导入 · {review.report.stats.imported_rows:,} 行" if review.ready else "需处理：" + review.problem)
             else:
-                state = "等待审查" if index in self.selected else "未勾选"
+                state = "等待设置密钥" if self._needs_key else "等待识别"
+                if index not in self.selected:
+                    state = "未勾选"
         values = ("☑" if index in self.selected else "☐", path.name, sheet,
                   self.LABELS[spec.kind] if spec else "待识别", state)
         if self.view.exists(str(index)):
@@ -1834,6 +1845,7 @@ class BatchImportDialog(tk.Toplevel):
                 if review.exclusions:
                     lines.append(f"本地规则自动排除 {len(review.exclusions)} 行，理由随导入记录保存。")
                 lines.extend(f"说明：{notice}" for notice in review.notices)
+        lines.extend(f"读取失败：{error}" for error in self.skipped)
         self.detail.configure(state="normal")
         self.detail.delete('1.0', 'end')
         self.detail.insert('1.0', '\n'.join(lines))
@@ -2160,13 +2172,13 @@ class App(tk.Toplevel):
         self._sidebar_button(self.sidebar_pages, "尽调主体名单", "parties", self.open_related_parties, tool=True)
         footer = ttk.Frame(self.sidebar, style="Sidebar.TFrame")
         footer.pack(side="bottom", fill="x", padx=9, pady=(5, 8))
-        self.settings_button = self._sidebar_button(footer, "设置", "settings", self.open_settings, padx=0, side="left")
+        self.settings_button = self._sidebar_button(footer, "设置", "settings", self.open_settings, padx=0)
         self.book_name = tk.StringVar(value="未打开账套")
-        self.book_button = self._sidebar_button(footer, "账套", "folder", self.open_book_menu, padx=(4, 0), side="left", expand=True)
-        self.sidebar_footer_label = ttk.Label(footer, text="本地工作区", style="SidebarHint.TLabel")
+        self.book_button = self._sidebar_button(footer, "账套", "folder", self.open_book_menu, padx=0)
+        self.sidebar_footer_label = ttk.Label(footer, style="SidebarHint.TLabel")
         self.workspace = ttk.Frame(self.shell)
         self.workspace.grid(row=0, column=1, sticky="nsew")
-        toolbar = ttk.Frame(self.workspace, padding=(16, 15))
+        self.main_toolbar = toolbar = ttk.Frame(self.workspace, padding=(16, 15))
         toolbar.pack(fill="x")
         for name in ("expand", "collapse"):
             self.sidebar_icons[name] = navigation_icon(self, name)
@@ -2178,8 +2190,9 @@ class App(tk.Toplevel):
         self.page_menu.pack(side="left")
         self.import_cta = RoundedButton(toolbar, text="导入表格", command=self.import_file, variant="primary")
         self.import_cta.pack(side="right")
-        self.book_name.trace_add("write", lambda *_: self.book_button.configure(text=f"账套：{self.book_name.get()}"))
-        self.book_button.configure(text=f"账套：{self.book_name.get()}")
+        self.book_name.trace_add("write", lambda *_: self.sidebar_footer_label.configure(text=self.book_name.get()))
+        self.sidebar_footer_label.configure(text=self.book_name.get(), wraplength=148)
+        self.navigation_tooltip.attach(self.sidebar_footer_label, self.book_name.get)
         ttk.Separator(self.workspace).pack(fill="x", padx=18)
         self.content = ttk.Frame(self.workspace)
         self.content.pack(fill="both", expand=True, padx=18, pady=(12, 0))
@@ -2229,33 +2242,40 @@ class App(tk.Toplevel):
                 self.tabs.add(frame, text=title)
                 self.page_frames[self.page_ids[self.page_names.index(title)]] = frame
             frames.append(frame)
-        summary_search_row = ttk.Frame(frames[0], padding=5)
-        summary_search_row.pack(fill="x")
-        ttk.Label(summary_search_row, text="查找科目").pack(side="left")
-        summary_entry = ttk.Entry(summary_search_row, textvariable=self.summary_search)
-        summary_entry.pack(side="left", fill="x", expand=True, padx=6)
-        summary_entry.bind("<Return>", lambda _e: self.refresh_summary())
-        ttk.Button(summary_search_row, text="查找", command=self.refresh_summary).pack(side="left")
-        ttk.Button(summary_search_row, text="清除", command=self.clear_summary_filter).pack(side="left", padx=5)
         balance_top = ttk.Frame(frames[0], padding=5)
         balance_top.pack(fill="x")
-        balance_hint = ttk.Frame(balance_top)
+        summary_search_row = ttk.Frame(balance_top)
+        summary_search_row.grid(row=0, column=0, sticky='ew')
+        ttk.Label(summary_search_row, text="查找科目").pack(side="left")
+        summary_entry = ttk.Entry(summary_search_row, textvariable=self.summary_search, width=12)
+        summary_entry.pack(side="left", fill="x", expand=True, padx=6)
+        self.summary_entry = summary_entry
+        summary_entry.bind("<Escape>", lambda _: self.clear_summary_filter())
+        summary_entry.bind("<Return>", lambda _e: self.refresh_summary())
+        ttk.Button(summary_search_row, text="查找", width=0, command=self.refresh_summary).pack(side="left")
+        ttk.Button(summary_search_row, text="清除", width=0, command=self.clear_summary_filter).pack(side="left", padx=5)
         balance_actions = ttk.Frame(balance_top)
-        balance_hint.grid(row=0, column=0, sticky="w")
         balance_actions.grid(row=0, column=1, sticky="e")
         balance_top.columnconfigure(0, weight=1)
-        balance_top.bind("<Configure>", lambda event: self._flow_bar(balance_top, balance_hint, balance_actions))
-        self.sidebar_icons["expand-all"] = navigation_icon(self, "expand-all")
-        self.sidebar_icons["collapse-all"] = navigation_icon(self, "collapse-all")
-        ttk.Button(balance_actions, text="展开全部下级", image=self.sidebar_icons["expand-all"], compound="left",
-                   style="Ghost.TButton", command=lambda: self.set_expansion(True)).pack(side="left", padx=(12, 2))
-        ttk.Button(balance_actions, text="折叠全部下级", image=self.sidebar_icons["collapse-all"], compound="left",
-                   style="Ghost.TButton", command=lambda: self.set_expansion(False)).pack(side="left")
-        summary_more = ttk.Menubutton(balance_actions, text="更多 ▾")
+        def arrange_summary(_event):
+            self._flow_bar(balance_top, summary_search_row, balance_actions)
+        balance_top.bind("<Configure>", arrange_summary)
+        self.summary_source = ttk.Combobox(balance_actions, textvariable=self.balance_source,
+                                           state="readonly", width=18)
+        self.summary_source.pack(side='left', padx=4)
+        self.summary_source.bind("<<ComboboxSelected>>", lambda _: self.refresh_summary())
+        self.navigation_tooltip.attach(self.summary_source, lambda: f"仅影响总览 · {self.balance_source.get()}")
+        levels = ttk.Menubutton(balance_actions, text="层级", width=0)
+        levels.pack(side="left")
+        level_menu = tk.Menu(levels, tearoff=False)
+        level_menu.add_command(label="展开全部下级", command=lambda: self.set_expansion(True))
+        level_menu.add_command(label="折叠全部下级", command=lambda: self.set_expansion(False))
+        level_menu.add_command(label="记住当前展开", command=self.remember_expansion)
+        levels.configure(menu=level_menu)
+        summary_more = ttk.Menubutton(balance_actions, text="更多", width=0)
         summary_more.pack(side="right")
         summary_menu = tk.Menu(summary_more, tearoff=False)
         summary_menu.add_command(label="选择显示列…", command=lambda: self._open_columns(self, "balance"))
-        summary_menu.add_command(label="记住当前展开", command=self.remember_expansion)
         summary_more.configure(menu=summary_menu)
         self.summary_view = tree(frames[0], VIEW_COLUMNS["balance"])
         self.summary_view.configure(show="tree headings")
@@ -2295,23 +2315,27 @@ class App(tk.Toplevel):
         self.detail_search_entry.bind('<Escape>', lambda _event: self.clear_detail_search())
         self.detail_search_clear = ttk.Button(self.detail_search_wrap, text='×', width=2, style='Ghost.TButton',
                                               command=self.clear_detail_search)
-        self.detail_search_clear.grid(row=0, column=2, padx=(2, 0))
+        self.search_submit = ttk.Button(self.detail_search_wrap, text="查找", width=6,
+                                        command=self.submit_detail_search)
+        self.search_submit.grid(row=0, column=2)
+        self.navigation_tooltip.attach(self.search_submit, lambda: "按回车或点击查找，应用当前输入")
+        self.search.trace_add("write", lambda *_: self._search_pending())
+        self.detail_search_clear.grid(row=0, column=3, padx=(2, 0))
         self.navigation_tooltip.attach(self.detail_search_entry,
             lambda: '搜索摘要、凭证号、科目、往来单位、辅助核算；Enter 执行')
         self.detail_actions = ttk.Frame(self.detail_controls)
         self.detail_actions.grid(row=0, column=2, sticky="e")
-        self.detail_more = ttk.Menubutton(self.detail_actions, text="更多 ▾", width=0)
+        self.detail_more = ttk.Menubutton(self.detail_actions, text="更多", width=0)
         self.detail_more.pack(side="right")
         detail_menu = tk.Menu(self.detail_more, tearoff=False)
-        detail_menu.add_command(label="显示全部科目", command=self.show_all_entries)
-        detail_menu.add_command(label="筛选条件…", command=self._open_detail_filter)
-        detail_menu.add_command(label="清除全部筛选", command=self.clear_filter)
+        detail_menu.add_command(label="取消科目限制", command=self.show_all_entries)
+        detail_menu.add_command(label="清空搜索和列条件", command=self.clear_filter)
         detail_menu.add_separator()
         detail_menu.add_command(label="选择显示列…", command=lambda: self._open_columns(self, "detail"))
         detail_menu.add_command(label="导出当前明细 CSV…", command=self.export_csv)
         detail_menu.add_command(label="恢复日期顺序", command=self.reset_detail_sort)
         self.detail_more.configure(menu=detail_menu)
-        self.detail_mark = ttk.Button(self.detail_actions, text="关注（0）", width=0,
+        self.detail_mark = ttk.Button(self.detail_actions, text="关注", width=0,
                                       command=self.mark_selected_entry, state="disabled")
         self.detail_filter_button = ttk.Button(self.detail_actions, text='筛选', width=0,
                                                style='Ghost.TButton', command=self._open_detail_filter)
@@ -2330,6 +2354,7 @@ class App(tk.Toplevel):
         self.detail_table = ttk.Frame(self.detail_body)
         self.detail_body.add(self.detail_table, weight=1)
         self.detail_view = tree(self.detail_table, VIEW_COLUMNS["detail"])
+        self._fit_date_column()
         self.detail_filter_images = (filter_arrow(self.detail_view), filter_arrow(self.detail_view, active=True))
         self.detail_heading_menu = tk.Menu(self.detail_view, tearoff=False)
         self.detail_restore_menu = tk.Menu(self.detail_heading_menu, tearoff=False)
@@ -2342,6 +2367,7 @@ class App(tk.Toplevel):
         self.voucher_actions.attach(self.detail_view, lambda row: self.detail_voucher_keys.get(row))
         self.detail_bottom = selection_bar(self.detail_table, self.detail_selection)
         self.detail_paging = ttk.Frame(self.detail_bottom)
+        self.detail_bottom.bind("<Configure>", self._fit_pager, add="+")
         self.detail_prev = ttk.Button(self.detail_paging, text="‹ 上一页", width=0, style="Ghost.TButton",
                                       command=lambda: self.change_detail_page(-1), state="disabled")
         self.detail_prev.pack(side="left")
@@ -2353,8 +2379,9 @@ class App(tk.Toplevel):
         self.detail_help.grid(row=0, column=3, sticky='e', padx=(3, 0))
         self.navigation_tooltip.attach(self.detail_help, lambda: self.detail_tools.selection_hint)
         self.detail_help.configure(command=lambda: self.detail_selection.show_feedback(self.detail_tools.selection_hint))
-        self.detail_join = ttk.Button(self.detail_actions, text="加入问题…（0）", command=lambda: self._join_selected(self.detail_view, self.detail_selection), state='disabled')
+        self.detail_join = self.workbench.join_control(self.detail_actions, lambda: self.detail_selection.action_keys())
         self.detail_join.pack(side="right", padx=4)
+        self.detail_join.bind("<Configure>", self._resize_detail_controls)
         self.detail_mark.pack(side="right")
 
         self._register_column_view("detail", self.detail_view)
@@ -2394,7 +2421,11 @@ class App(tk.Toplevel):
         source_top = ttk.Frame(frames[5], padding=5)
         source_top.pack(fill="x")
         ttk.Button(source_top, text="添加表格", command=self.import_file, style="Accent.TButton").pack(side="left")
-        ttk.Button(source_top, text="移除所选导入", command=self.delete_selected_source, style="Danger.TButton").pack(side="left", padx=(6, 0))
+        source_more = ttk.Menubutton(source_top, text="更多", width=0)
+        source_more.pack(side="right")
+        source_menu = tk.Menu(source_more, tearoff=False)
+        source_menu.add_command(label="移除所选导入…", command=self.delete_selected_source)
+        source_more.configure(menu=source_menu)
         ttk.Button(source_top, text="查看预检详情", command=self.show_precheck_detail).pack(side="left", padx=6)
         ttk.Button(source_top, text="导出导入质量报告…", command=self.export_import_report).pack(side="right")
         source_choice = ttk.Frame(frames[5], padding=(5, 2, 5, 6))
@@ -2405,6 +2436,7 @@ class App(tk.Toplevel):
         self.balance_combo.bind("<<ComboboxSelected>>", lambda _e: self.refresh_summary())
         ttk.Label(source_choice, text="切换来源只影响显示，不会合并不同期间。", style="Hint.TLabel").pack(side="left")
         self.source_view = tree(frames[5], [("file", "文件", 220), ("sheet", "工作表", 130), ("kind", "类型", 85), ("rows", "有效行", 80), ("precheck", "导入预检", 170), ("hash", "SHA-256", 220), ("path", "原始路径", 430)])
+        self.source_view.configure(displaycolumns=("file", "sheet", "kind", "rows", "precheck"))
         self.source_view.bind("<Double-1>", lambda _event: self.show_precheck_detail())
         mark_top = ttk.Frame(frames[6], padding=5)
         mark_top.pack(fill="x")
@@ -2414,16 +2446,20 @@ class App(tk.Toplevel):
         ttk.Label(mark_search_row, text="查找").pack(side="left")
         mark_entry = ttk.Entry(mark_search_row, textvariable=self.mark_search, width=12)
         mark_entry.pack(side="left", fill="x", expand=True, padx=5)
+        self.mark_entry = mark_entry
+        mark_entry.bind("<Escape>", lambda _: self.clear_mark_search())
         mark_entry.bind("<Return>", lambda _event: self.refresh_marks())
-        ttk.Button(mark_search_row, text="筛选", style="Ghost.TButton", command=self.refresh_marks).pack(side="left")
+        ttk.Button(mark_search_row, text="查找", style="Ghost.TButton", command=self.refresh_marks).pack(side="left")
+        ttk.Button(mark_search_row, text="×", width=2, command=self.clear_mark_search).pack(side="left")
         mark_actions = ttk.Frame(mark_top)
         mark_actions.grid(row=0, column=1, sticky='e')
         mark_top.bind('<Configure>', lambda _event: self._flow_bar(mark_top, mark_search_row, mark_actions))
         self.mark_note_toggle = ttk.Button(mark_actions, text='编辑备注 ▸', style="Ghost.TButton", command=self.toggle_mark_note)
         self.mark_note_toggle.pack(side='left', padx=(8, 0))
-        self.mark_join = ttk.Button(mark_actions, text="加入问题…（0）", command=lambda: self._join_selected(self.mark_view, self.mark_selection), state='disabled')
+        self.mark_join = self.workbench.join_control(mark_actions, lambda: self.mark_selection.action_keys())
         self.mark_join.pack(side='right', padx=4)
-        mark_more = ttk.Menubutton(mark_actions, text='更多 ▾')
+        self.mark_join.bind('<Configure>', lambda _: self._flow_bar(mark_top, mark_search_row, mark_actions))
+        mark_more = ttk.Menubutton(mark_actions, text='更多', width=0)
         mark_more.pack(side='right')
         mark_menu = tk.Menu(mark_more, tearoff=False)
         mark_menu.add_command(label='取消所选关注…', command=self.remove_selected_mark)
@@ -2476,8 +2512,9 @@ class App(tk.Toplevel):
         actions = ttk.Frame(welcome_body)
         actions.pack()
         RoundedButton(actions, text="导入 Excel / CSV", variant="primary", command=self.import_file).pack(side="left", padx=5)
+        RoundedButton(actions, text="仅本地导入", variant="secondary", command=lambda: self.import_file(local_only=True)).pack(side="left", padx=5)
         RoundedButton(actions, text="打开已有账套", variant="secondary", command=self.open_book).pack(side="left", padx=5)
-        ttk.Label(welcome_body, text="原表保持不变  ·  AI 辅助需确认后启用", style="Hint.TLabel").pack(pady=(22, 0))
+        ttk.Label(welcome_body, text="原表保持不变  ·  可选择仅在本机处理", style="Hint.TLabel").pack(pady=(22, 0))
         self.bind("<Configure>", self._resize_workspace, add="+")
         self.after_idle(self._resize_workspace)
         self._page_changed()
@@ -2491,29 +2528,71 @@ class App(tk.Toplevel):
 
     def _focus_context_search(self, _event=None):
         page = self.current_page()
-        if page not in ('entries', 'accounts', 'marks'):
-            self.select_page('entries')
-            page = 'entries'
-        if page == 'entries':
-            self.detail_search_entry.focus_set()
-            self.detail_search_entry.selection_range(0, 'end')
-        elif page == 'accounts':
-            for child in self.page_frames['accounts'].winfo_children()[0].winfo_children():
-                if isinstance(child, ttk.Entry):
-                    child.focus_set()
-                    child.selection_range(0, 'end')
-                    break
-        elif page == 'marks':
-            for child in self.page_frames['marks'].winfo_children()[0].winfo_children()[0].winfo_children():
-                if isinstance(child, ttk.Entry):
-                    child.focus_set()
-                    child.selection_range(0, 'end')
-                    break
+        entry = {'entries': self.detail_search_entry, 'accounts': self.summary_entry,
+                 'marks': self.mark_entry}.get(page)
+        if page in ('reports', 'review') and self.store:
+            if page == 'reports':
+                view = self.report_views[self.report_kind.get()]
+            else:
+                view = self.review_panel.view
+            self._find_in_table(view, '查找本页' if page == 'review' else '查找报表')
+        elif entry is None:
+            self.status.set("请先打开账套。")
         else:
-            return None
+            entry.focus_set()
+            entry.selection_range(0, 'end')
         return 'break'
 
+    def _find_in_table(self, view, title):
+        """Find rendered rows without changing a user's batch selection."""
+        if getattr(self, '_find_bar', None):
+            self._find_bar.destroy()
+        bar = self._find_bar = ttk.Frame(self.workspace, padding=(12, 2))
+        bar.pack(fill="x", before=self.content)
+        ttk.Label(bar, text=title).pack(side="left")
+        query = ttk.Entry(bar, width=18)
+        query.pack(side="left", fill="x", expand=True, padx=6)
+        count = ttk.Label(bar)
+        count.pack(side="left", padx=4)
+        view.tag_configure('find_hit', background=theme.ACCENT_SOFT, foreground=theme.ACCENT_INK)
+        last = None
+        term = ''
+
+        def clear(_event=None):
+            if last and view.winfo_exists() and view.exists(last):
+                tags = tuple(t for t in view.item(last, 'tags') if t != 'find_hit')
+                view.item(last, tags=tags)
+            if _event is not None:
+                self._find_bar = None
+
+        def find(event=None):
+            nonlocal last, term
+            clear()
+            value = query.get().strip().casefold()
+            columns = view.cget('displaycolumns')
+            if columns == '#all' or tuple(columns) == ('#all',):
+                columns = view.cget('columns')
+            matches = [row for row in view.get_children()
+                       if any(value in str(view.set(row, col)).casefold() for col in columns)] if value else []
+            index = (matches.index(last) + 1) % len(matches) if term == value and last in matches else 0
+            term = value
+            last = matches[index] if matches else None
+            if last:
+                view.item(last, tags=('find_hit', *view.item(last, 'tags')))
+                view.see(last)
+            count.configure(text=f'{index + 1}/{len(matches)}' if last else '无匹配' if term else '')
+            return 'break'
+
+        ttk.Button(bar, text="查找下一个", command=find).pack(side="left")
+        ttk.Button(bar, text="×", width=2, command=bar.destroy).pack(side="right")
+        query.bind("<Return>", find)
+        query.bind("<Escape>", lambda _: bar.destroy())
+        bar.bind("<Destroy>", clear)
+        query.focus_set()
+
     def switch_report(self):
+        if getattr(self, '_find_bar', None):
+            self._find_bar.destroy()
         for kind, frame in self.report_frames.items():
             if kind == self.report_kind.get():
                 frame.pack(fill='both', expand=True)
@@ -2537,6 +2616,8 @@ class App(tk.Toplevel):
             menu.grab_release()
 
     def _page_changed(self, _event=None) -> None:
+        if getattr(self, '_find_bar', None):
+            self._find_bar.destroy()
         selected = self.tabs.select()
         if not selected:
             return
@@ -2689,7 +2770,11 @@ class App(tk.Toplevel):
     def _resize_workspace(self, event=None) -> None:
         if event is not None and event.widget is not self:
             return
-        calculator = self._detail_calculator_active()
+        compact = self.winfo_height() < 600
+        if compact != getattr(self, '_compact_toolbar', False):
+            self._compact_toolbar = compact
+            self.main_toolbar.configure(padding=(12, 4) if compact else (16, 15))
+            self.content.pack_configure(pady=(2, 0) if compact else (12, 0))
         hidden = False
         narrow = self.winfo_width() < 960
         if not narrow:
@@ -2720,6 +2805,7 @@ class App(tk.Toplevel):
         files = tk.Menu(menu, tearoff=False)
         macos = self.tk.call("tk", "windowingsystem") == "aqua"
         files.add_command(label="导入 Excel…", command=self.import_file, accelerator="⌘I" if macos else "Ctrl+I")
+        files.add_command(label="仅本地导入…", command=lambda: self.import_file(local_only=True))
         files.add_command(label="打开账套…", command=self.open_book, accelerator="⌘O" if macos else "Ctrl+O")
         files.add_separator()
         files.add_command(label="退出当前账套", command=self.close_book)
@@ -2915,6 +3001,7 @@ class App(tk.Toplevel):
         self.account_label.set("全部科目")
         self._reset_detail_filters()
         self.summary_search.set("")
+        self.summary_source.configure(values=(), state="disabled")
         self.balance_source.set("无余额表")
         for choice in self.report_source.values():
             choice.set("无报表")
@@ -2962,6 +3049,7 @@ class App(tk.Toplevel):
         self._reset_detail_filters()
         self.summary_search.set("")
         self.include_descendants = False
+        self.summary_source.configure(values=(), state="disabled")
         self.balance_source.set("无余额表")
         for choice in self.report_source.values():
             choice.set("无报表")
@@ -2971,7 +3059,35 @@ class App(tk.Toplevel):
         self.select_page("entries" if self.store.setting("home_view", "summary") == "detail" else "accounts")
         self._page_changed()
 
-    def import_file(self) -> None:
+    def import_file(self, *, local_only=False) -> None:
+        if not local_only and not self.import_busy and not self.review_panel.preparing:
+            dialog = tk.Toplevel(self)
+            dialog.withdraw()
+            dialog.title("选择识别方式")
+            dialog.transient(self)
+            body = ttk.Frame(dialog, padding=18)
+            body.pack(fill="both", expand=True)
+            ttk.Label(body, text="如何识别表头和列？", style="Title.TLabel").pack(anchor="w")
+            ttk.Label(body, text="仅在本机处理无需密钥。选用 DeepSeek 后，有密钥时选完文件即自动发送样本。"
+                      + PRIVACY_NOTICE, wraplength=450, justify="left").pack(anchor="w", pady=12)
+            actions = ttk.Frame(body)
+            actions.pack(fill="x")
+            def choose(local):
+                dialog.destroy()
+                self._select_import_files(local)
+            ttk.Button(actions, text="仅在本机处理", command=lambda: choose(True)).pack(side="left")
+            ttk.Button(actions, text="用 DeepSeek 识别", style="Accent.TButton",
+                       command=lambda: choose(False)).pack(side="left", padx=6)
+            ttk.Button(actions, text="取消", command=dialog.destroy).pack(side="right")
+            dialog.bind("<Escape>", lambda _: dialog.destroy())
+            dialog.update_idletasks()
+            center_window(dialog, self, dialog.winfo_reqwidth(), dialog.winfo_reqheight())
+            dialog.deiconify()
+            dialog.grab_set()
+            return
+        self._select_import_files(local_only)
+
+    def _select_import_files(self, local_only) -> None:
         if self.import_busy or self.review_panel.preparing:
             self.status.set("请完成或取消当前本地处理后再导入其他表格。")
             return
@@ -3001,7 +3117,7 @@ class App(tk.Toplevel):
                         folder = Path(alternative).expanduser()
                 if not self.store:
                     return
-            BatchImportDialog(self, [Path(path) for path in chosen])
+            BatchImportDialog(self, [Path(path) for path in chosen], local_only=local_only)
 
     def choose_book_folder(self) -> None:
         chosen = filedialog.askdirectory(parent=self, title="选择新账套默认保存文件夹", initialdir=str(self.controller.book_folder))
@@ -3277,6 +3393,8 @@ class App(tk.Toplevel):
             with self.store.db:
                 for key in valid:
                     self.store.db.execute('UPDATE voucher_marks SET signature=? WHERE voucher_key=?', (voucher_signature(marks[key]['lines']), key))
+            for key in valid:
+                self.note_hub.broadcast(key)
             self.refresh_marks(select_key=self.selected_mark_key)
             self.status.set(f'已确认 {len(valid)} 张，未匹配跳过 {len(keys) - len(valid)} 张')
         except Exception as exc:
@@ -3315,10 +3433,7 @@ class App(tk.Toplevel):
 
     def _update_mark_actions(self):
         count = len(self.mark_selection.action_keys())
-        source = '勾选' if self.mark_selection.checked else '框选/行'
-        current = self.workbench.issues_visible and self.workbench.view_mode == 'detail' and self.workbench.issue_id
-        join_text = f'加入当前问题（{source} {count}）' if current else f'加入{source}到问题（{count}）'
-        self.mark_join.configure(text=join_text if count else '加入问题…（0）', state='normal' if count else 'disabled')
+        self.mark_join.set_enabled(bool(count))
         self.mark_note_toggle.configure(state='normal' if count == 1 else 'disabled')
         if hasattr(self, 'mark_note'):
             if count != 1 and self.mark_note_frame.winfo_manager():
@@ -3353,14 +3468,19 @@ class App(tk.Toplevel):
         self._reset_detail_filters()
         self.refresh_details()
 
+    def _search_pending(self):
+        pending = self.search.get().strip() != self.detail_search
+        self.search_submit.configure(text='↵ 查找' if pending else '查找', style='Accent.TButton' if pending else 'Ghost.TButton')
+
     def submit_detail_search(self) -> None:
         self.detail_search = self.search.get().strip()
+        self._search_pending()
         self.detail_offset = 0
         self.refresh_details()
 
     def clear_detail_search(self) -> None:
-        self.search.set('')
         self.detail_search = ''
+        self.search.set('')
         self.detail_offset = 0
         self.refresh_details()
 
@@ -3436,24 +3556,12 @@ class App(tk.Toplevel):
     def _refresh_scope_clear(self) -> None:
         self.detail_scope_clear.configure(state="normal" if getattr(self, "account", None) else "disabled")
 
-    def _join_selected(self, view, selection):
-        keys = selection.action_keys()
-        workbench = self.workbench
-        if keys and workbench.issues_visible and workbench.view_mode == 'detail' and workbench.issue_id:
-            workbench.add_to_issue(workbench.issue_id, keys)
-        else:
-            self.voucher_actions.choose_from_view(view)
-
-    def _update_detail_mark(self, _event=None) -> None:
-        selection = getattr(self, 'detail_selection', None)
-        count = len(selection.action_keys()) if selection else 0
-        source = '勾选' if selection and selection.checked else '框选/行'
-        self.detail_mark.configure(text=f'关注{source}（{count}）' if count else '关注（0）', state='normal' if count else 'disabled',
-                                   style='Accent.TButton' if count else 'TButton')
+    def _update_detail_mark(self, _event=None):
+        count = len(self.detail_selection.action_keys())
+        state = 'normal' if count else 'disabled'
+        self.detail_mark.configure(state=state, style='Accent.TButton' if count else 'TButton')
         if hasattr(self, 'detail_join'):
-            current = self.workbench.issues_visible and self.workbench.view_mode == 'detail' and self.workbench.issue_id
-            join_text = f'加入当前问题（{source} {count}）' if current else f'加入{source}到问题（{count}）'
-            self.detail_join.configure(text=join_text if count else '加入问题…（0）', state='normal' if count else 'disabled')
+            self.detail_join.set_enabled(bool(count))
 
     def reset_detail_sort(self) -> None:
         self.detail_sort = "date"
@@ -3502,8 +3610,8 @@ class App(tk.Toplevel):
         return "全部期间"
 
     def _reset_detail_filters(self) -> None:
-        self.search.set("")
         self.detail_search = ""
+        self.search.set("")
         self.detail_conditions.clear()
         self.period_from.set("不限")
         self.period_to.set("不限")
@@ -3589,6 +3697,8 @@ class App(tk.Toplevel):
                 variable.set("不限")
         balance_sources = [source for source in self.store.sources() if source["kind"] == "balance"]
         self.balance_options = {f'{source["id"]}: {source["filename"]} / {source["sheet"]}': source["id"] for source in balance_sources}
+        self.summary_source.configure(values=tuple(self.balance_options),
+                                      state="readonly" if len(self.balance_options) > 1 else "disabled")
         self.balance_combo.configure(values=tuple(self.balance_options) if self.balance_options else ("无余额表",))
         if self.balance_source.get() not in self.balance_options:
             self.balance_source.set(next(reversed(self.balance_options)) if self.balance_options else "无余额表")
@@ -3776,8 +3886,17 @@ class App(tk.Toplevel):
         wrap = max(120, min(340, width // 2))
         if int(self.detail_scope.cget('wraplength')) != wrap:
             self.detail_scope.configure(wraplength=wrap)
-        self._flow_bar(self.detail_controls, self.detail_scope_wrap, self.detail_actions,
-                       column=2, between=self.detail_search_wrap.winfo_reqwidth() + 12)
+        search_width = self.detail_search_wrap.winfo_reqwidth() + 12
+        scope_width = self.detail_scope_wrap.winfo_reqwidth()
+        if width < scope_width + search_width + 12:
+            self.detail_scope_wrap.grid_configure(columnspan=3)
+            self.detail_search_wrap.grid_configure(row=1, column=0, columnspan=3)
+            self.detail_actions.grid_configure(row=2, column=0, columnspan=3, sticky="w", pady=(4, 0))
+        else:
+            self.detail_scope_wrap.grid_configure(columnspan=1)
+            self.detail_search_wrap.grid_configure(row=0, column=1, columnspan=1)
+            self._flow_bar(self.detail_controls, self.detail_scope_wrap, self.detail_actions,
+                           column=2, between=search_width)
 
     def _detail_query_filters(self):
         period_start, period_end = self._period_bounds()
@@ -3785,6 +3904,21 @@ class App(tk.Toplevel):
         return dict(account=self.account, search=self.detail_search, conditions=conditions,
                     period_from=period_start, period_to=period_end, include_descendants=self.include_descendants,
                     sort_by=self.detail_sort, descending=self.detail_descending)
+
+    def _fit_date_column(self):
+        # Keep the day readable even after the workbench squeezes the ledger.
+        minimum = self.controller.font_body.measure('2026-08-28') + 18
+        width = max(minimum, self.detail_view.column('date', 'width'))
+        self.detail_view.column('date', minwidth=minimum, width=width)
+
+    def _fit_pager(self, _event=None):
+        if self.detail_total <= 500:
+            return
+        narrow = self.detail_bottom.winfo_width() < 540
+        self.detail_prev.configure(text='‹ 上页' if narrow else '‹ 上一页')
+        self.detail_next.configure(text='下页 ›' if narrow else '下一页 ›')
+        self.detail_paging.grid(row=1 if narrow else 0, column=0 if narrow else 2,
+                                columnspan=4 if narrow else 1, sticky='e', padx=(5, 0))
 
     def change_detail_page(self, direction):
         self.detail_offset = max(0, self.detail_offset + direction * 500)
@@ -3848,7 +3982,7 @@ class App(tk.Toplevel):
         pages = max(1, (total + 499) // 500)
         self.detail_page_label.set(f"第 {offset // 500 + 1} / {pages} 页")
         if pages > 1:
-            self.detail_paging.grid(row=0, column=2, sticky='e', padx=(5, 0))
+            self._fit_pager()
         else:
             self.detail_paging.grid_forget()
         self.detail_prev.configure(state="normal" if offset else "disabled")
@@ -4068,7 +4202,7 @@ class App(tk.Toplevel):
                   style='Title.TLabel').pack(side="left")
         if navigation:
             ttk.Label(voucher_top, text=f'第 {navigation["position"]}/{navigation["total"]} 张', style='Hint.TLabel').pack(side='left', padx=(12, 0))
-        more = ttk.Menubutton(voucher_top, text="显示设置")
+        more = ttk.Menubutton(voucher_top, text="更多", width=0)
         more.pack(side="right")
         display_menu = tk.Menu(more, tearoff=False)
         display_menu.add_command(label="选择显示列…", command=lambda: self._open_columns(dialog, "voucher"))
@@ -4076,9 +4210,23 @@ class App(tk.Toplevel):
         more.configure(menu=display_menu)
         context = ttk.Frame(dialog, padding=(12, 0, 12, 6))
         context.pack(fill='x')
-        sources = '；'.join(dict.fromkeys(f'{line["filename"]}/{line["sheet"]}:{line["row_no"]}' for line in lines))
-        ttk.Label(context, text=('已关注 · 待复核' if existing_mark else '未关注') + '  ·  来源 ' + sources,
-                  style='Hint.TLabel', wraplength=650).pack(side='left', fill='x', expand=True)
+        status_text = tk.StringVar()
+        ttk.Label(context, textvariable=status_text, style='Hint.TLabel').pack(side='left')
+        locations = source_locations(lines)
+        def show_sources():
+            window = tk.Toplevel(dialog)
+            window.title("凭证来源")
+            output = tk.Text(window, wrap="char", width=66, height=min(14, len(locations) * 2 + 2))
+            output.insert("1.0", "\n".join(locations))
+            output.configure(state="disabled")
+            output.pack(fill="both", expand=True)
+            def copy_sources():
+                window.clipboard_clear()
+                window.clipboard_append("\n".join(locations))
+            ttk.Button(window, text="复制完整出处", command=copy_sources).pack(anchor="e")
+            window.bind("<Escape>", lambda _: window.destroy())
+        ttk.Button(context, text=f"来源 {len(locations)} 张表 · {len(lines)} 行…",
+                   command=show_sources, style="Ghost.TButton").pack(side="left", padx=8)
         if navigation:
             sequence = ttk.Frame(dialog, padding=(12, 0, 12, 5))
             sequence.pack(fill='x')
@@ -4088,14 +4236,16 @@ class App(tk.Toplevel):
             ttk.Button(sequence, text='下一张 ›', style='Ghost.TButton',
                        command=lambda: self.open_voucher(None, entry_id=navigation['next_entry_id'], replace_window=dialog),
                        state='normal' if navigation['next_entry_id'] is not None else 'disabled').pack(side='left', padx=(5, 0))
-            ttk.Label(sequence, text='顺序继承当前明细范围 · Enter 打开 · Esc 关闭', style='Hint.TLabel').pack(side='left', padx=10)
+            ttk.Label(sequence, text='按当前明细顺序翻页 · Esc 关闭', style='Hint.TLabel').pack(side='left', padx=10)
         view = tree(dialog, VIEW_COLUMNS["voucher"])
         view.configure(style='Compact.Treeview')
         dialog.voucher_view = view
         self.shortcuts.attach(dialog)
         dialog.cell_tools = TableTools(view, {"debit", "credit", "original"})
         self.voucher_actions.attach(view, lambda _row: voucher_key(target))
-        ttk.Button(voucher_top, text="加入问题…", command=lambda: self.workbench.choose_issue(voucher_key(target))).pack(side="right", padx=4)
+        join = self.workbench.join_control(voucher_top, lambda: (dialog.voucher_key,))
+        join.set_enabled(True)
+        join.pack(side="right", padx=4)
         ttk.Button(voucher_top, text="计算器", command=dialog.cell_tools.toggle).pack(side="right", padx=4)
         view.configure(height=min(8, max(2, len(lines))))
         self._register_column_view("voucher", view)
@@ -4120,61 +4270,35 @@ class App(tk.Toplevel):
         quick_actions = ttk.Frame(dialog, padding=(12, 0, 12, 8))
         quick_actions.pack(fill="x")
         note_area = ttk.Frame(dialog, padding=(12, 5, 12, 10))
-        attention = tk.BooleanVar(value=bool(existing_mark))
-        ttk.Checkbutton(note_area, text="关注这张凭证", variable=attention).pack(anchor="w")
-        ttk.Label(note_area, text="注释会随关注记录保存在当前账套；再次导出 MD 时使用最新内容。", style="Hint.TLabel").pack(anchor="w", pady=(2, 5))
+        attention_button = ttk.Button(quick_actions, command=lambda: toggle_attention())
+        attention_button.pack(side="left", padx=(0, 6))
+        def update_status(mark):
+            changed = mark and mark_status(lines, mark) == '内容变化'
+            status_text.set('内容有变 · 待复核' if changed else '已关注' if mark else '未关注')
+            attention_button.configure(text='取消关注' if mark else '关注')
+        update_status(existing_mark)
+        ttk.Label(note_area, text="输入备注会自动关注并保存到当前账套。", style="Hint.TLabel").pack(anchor="w", pady=(2, 5))
         editor = tk.Text(note_area, height=4, wrap="word", undo=True, background=theme.SURFACE, relief="solid", borderwidth=1,
                          highlightthickness=1, highlightcolor=theme.ACCENT, highlightbackground=theme.BORDER_STRONG)
         editor.pack(fill="x")
-        if existing_mark:
-            editor.insert("1.0", existing_mark["note"])
-        saved_state = (attention.get(), editor.get("1.0", "end-1c"))
         actions = ttk.Frame(note_area)
         actions.pack(fill="x", pady=(7, 0))
         feedback = tk.StringVar()
         ttk.Label(actions, textvariable=feedback, style="Hint.TLabel").pack(side="left")
         def note_saved():
-            nonlocal saved_state
-            current = issue_store.note_record(self.store, voucher_key(target))
-            pending_attention = attention.get() != saved_state[0]
-            if not pending_attention:
-                attention.set(bool(current))
+            current = mark_for_entry(self.store, entry_id)
+            update_status(current)
             for item in view.get_children():
                 tags = tuple(tag for tag in view.item(item, 'tags') if tag != 'marked')
                 view.item(item, tags=(('marked',) + tags) if current else tags)
             self.update_mark_indicators(voucher_key(target))
-            saved_state = (bool(current), editor.get("1.0", "end-1c"))
 
         note_draft = self.note_hub.bind(dialog, editor, voucher_key(target), feedback, on_saved=note_saved)
         dialog.note_draft = note_draft
 
-        def save_attention() -> bool:
-            nonlocal saved_state
-            requested_attention = attention.get()
-            if not note_draft.flush() or not self.note_hub.flush():
-                return False
-            try:
-                current = mark_for_entry(self.store, entry_id)
-                if requested_attention:
-                    if current is None:
-                        issue_store.write_note(self.store, voucher_key(target), None, editor.get("1.0", "end-1c"))
-                    feedback.set("已保存至关注凭证")
-                elif current:
-                    remove_mark(self.store, voucher_key(target))
-                    feedback.set("已取消关注；问题关联保留")
-                self.note_hub.broadcast(voucher_key(target))
-                note_saved()
-            except Exception as exc:
-                feedback.set(f"保存失败：{exc}")
-                return False
-            self.refresh_marks(select_key=voucher_key(target) if attention.get() else None)
-            return True
-
         def request_close() -> bool:
             if not note_draft.flush():
                 editor.focus_set()
-                return False
-            if attention.get() != saved_state[0] and not save_attention():
                 return False
             dialog.destroy()
             return True
@@ -4182,21 +4306,44 @@ class App(tk.Toplevel):
         dialog.request_close = request_close
         dialog.note_editor = editor
         dialog.protocol("WM_DELETE_WINDOW", request_close)
-        ttk.Button(actions, text="保存关注与注释", command=save_attention, style="Accent.TButton").pack(side="right")
-        ttk.Button(actions, text="重读已保存备注…", command=lambda: self.note_hub.reload(editor)).pack(side="right", padx=4)
-        collapsed_label = "查看 / 编辑关注备注" if existing_mark else "关注这张凭证"
+        def toggle_attention():
+            was_marked = bool(mark_for_entry(self.store, entry_id))
+            if not self.note_hub.flush():
+                editor.focus_set()
+                return
+            current = mark_for_entry(self.store, entry_id)
+            if not was_marked and current:
+                return  # The pending note has already added this voucher.
+            if current and current['note'] and not messagebox.askyesno(
+                    '取消关注', '取消关注将删除备注，问题关联保留。继续吗？', parent=dialog):
+                return
+            try:
+                if current:
+                    remove_mark(self.store, dialog.voucher_key)
+                else:
+                    issue_store.write_note(self.store, dialog.voucher_key, None, '')
+                self.note_hub.broadcast(dialog.voucher_key)
+                self.refresh_marks(select_key=None if current else dialog.voucher_key)
+            except Exception as exc:
+                messagebox.showerror("关注操作失败", str(exc), parent=dialog)
+
+        display_menu.add_separator()
+        display_menu.add_command(label="重读已保存备注…", command=lambda: self.note_hub.reload(editor))
+        collapsed_label = "查看 / 写备注"
         note_height = 0
         def toggle_notes(initial=False) -> None:
             nonlocal note_height
             width, height = (760, compact_height) if initial else (dialog.winfo_width(), dialog.winfo_height())
             if note_area.winfo_manager():
+                if not note_draft.flush():
+                    editor.focus_set()
+                    return
                 note_area.pack_forget()
                 dialog.minsize(620, 240)
                 dialog.geometry(f"{width}x{max(compact_height, height - note_height)}")
-                toggle.configure(text="查看 / 编辑关注备注" if mark_for_entry(self.store, entry_id) else "关注这张凭证")
+                toggle.configure(text=collapsed_label)
                 view.focus_set()
             else:
-                attention.set(True)
                 note_area.pack(fill="x")
                 dialog.update_idletasks()
                 note_height = note_area.winfo_reqheight()
@@ -4257,6 +4404,8 @@ class Application(tk.Tk):
             self.preferences = {}
         if not isinstance(self.preferences, dict):
             self.preferences = {}
+        for obsolete in ("bailian_endpoint", "bailian_free_confirmed", "review_preferred_provider"):
+            self.preferences.pop(obsolete, None)
         saved_size = self.preferences.get("font_size", default_size)
         if type(saved_size) is not int or not 9 <= saved_size <= 20:
             saved_size = default_size
@@ -4304,6 +4453,7 @@ class Application(tk.Tk):
         theme.configure_treeview_metrics(self)
         self.font_size = size
         for window in getattr(self, "windows", ()):
+            window._fit_date_column()
             window._resize_workspace()
             pending = [window]
             while pending:

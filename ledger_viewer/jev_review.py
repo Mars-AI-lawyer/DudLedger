@@ -334,8 +334,7 @@ def questions_for(rules):
         true='输入提供了当前问题要求的具体主体、交易或记录，并满足该问题的命中条件。',
         false='输入没有当前问题要求的具体依据，或只符合其排除情形。不能借用其他审查问题的命中理由。') if rules.get('profile') else None
     questions = {topic['id']: Noul(instructions=common + topic['question'],
-        criteria=NoulCriteria(**topic['bailian_criteria'])
-        if rules['model'] == 'decision-model-preview' and topic.get('bailian_criteria') else criteria)
+        criteria=criteria)
         for topic in rules['topics']}
     if rules.get('review'):
         questions['review'] = Noul(instructions=common + rules['review'])
@@ -411,8 +410,8 @@ def error_kind(exc):
         return 'stale', '来源已变化，请重新预览'
     if status == 402 or any(word in code for word in ('arrearage', 'insufficientbalance', 'balanceexhausted', 'insufficientquota', 'allocationquota')) or any(word in str(exc).lower() for word in ('insufficient balance', 'insufficient_balance', 'insufficient credits', 'insufficient_credits', 'credit balance', '余额不足', 'quota_exceeded', 'insufficient_quota')):
         return 'quota', '模型余额或额度不足'
-    if name == 'BailianAPIError' and status == 404:
-        return 'unavailable', '百炼接口或模型不可用（404），请在设置中核对业务空间决策接口地址'
+    if status == 404:
+        return 'unavailable', '模型接口不可用（404）'
     if status in (401, 403) or name in ('TypeSafeAuthenticationError', 'TypeSafePermissionDeniedError'):
         return 'auth', '认证失败，请检查或替换 API Key'
     if status == 413 or (status in (400, 422) and any(word in str(exc).lower() for word in ('context length', 'context_length', 'too many tokens', 'token limit', 'context window', 'maximum context'))):
@@ -563,8 +562,7 @@ def iter_voucher_groups(store, batch_id):
 
 
 class ReviewJob:
-    def __init__(self, path, batch_id, api_key, client_factory=TypeSafeClient, *, deepseek_key='', deepseek_chat=None,
-                 bailian_key='', bailian_post=None):
+    def __init__(self, path, batch_id, api_key, client_factory=TypeSafeClient, *, deepseek_key='', deepseek_chat=None):
         self.path = Path(path)
         self.batch_id = batch_id
         self._key = api_key
@@ -572,11 +570,7 @@ class ReviewJob:
         self._deepseek_key = deepseek_key
         self.deepseek_chat = deepseek_chat
         self._jev_exhausted = threading.Event()
-        self._bailian_key = bailian_key
-        self.bailian_post = bailian_post
-        self._bailian_exhausted = threading.Event()
-        self._provider_order = ('bailian', 'jev', 'deepseek')
-        self._bailian_endpoint = None
+        self._provider_order = provider_order()
         self.cancel = threading.Event()
         self.events = Queue()
         self.thread = None
@@ -592,17 +586,8 @@ class ReviewJob:
                 if not info or info['status'] != 'preview':
                     raise ValueError('批次已开始或失效，请重新开始抽查')
                 special = json.loads(info['body_json']).get('profile') == 'account-special-v1'
-                scope = json.loads(info['scope_json'])
-                if special and scope.get('bailian_free_confirmed') is not True:
-                    self._bailian_key = ''
-                if not self._key and not (special and (self._deepseek_key or self._bailian_key)):
-                    raise ValueError('请先在设置中保存 Jev 或 DeepSeek API Key，或确认百炼免费可用并保存其密钥')
-                if special:
-                    from .bailian_review import DEFAULT_ENDPOINT, validate_endpoint
-                    scope = json.loads(info['scope_json'])
-                    self._bailian_endpoint = validate_endpoint(scope.get('bailian_endpoint', DEFAULT_ENDPOINT))
-                    self._provider_order = provider_order(scope.get('preferred_provider'),
-                        bailian_enabled=scope.get('bailian_free_confirmed') is True)
+                if not self._key and not (special and self._deepseek_key):
+                    raise ValueError('请先在设置中保存 Jev 或 DeepSeek API Key')
                 # Lock the database while validating the scope and marking consent.
                 store.db.execute('UPDATE jev_batches SET snapshot_hash=snapshot_hash WHERE id=?', (self.batch_id,))
                 if special:
@@ -725,7 +710,6 @@ class ReviewJob:
         finally:
             self._key = ''
             self._deepseek_key = ''
-            self._bailian_key = ''
             if store:
                 store.close()
             with _ACTIVE_LOCK:
@@ -734,8 +718,6 @@ class ReviewJob:
 
     def _preferred_available(self):
         for provider in self._provider_order:
-            if provider == 'bailian' and self._bailian_key and not self._bailian_exhausted.is_set():
-                return provider
             if provider == 'jev' and self._key and not self._jev_exhausted.is_set():
                 return provider
         return 'deepseek'
@@ -744,7 +726,6 @@ class ReviewJob:
         from .specialist_rules import rules_for_accounts
         from .specialist_snapshot import snapshot_current
         from .deepseek_review import request_review as flash_review, chat
-        from .bailian_review import DecisionClient, MODEL as BAILIAN_MODEL, post
         from .store import LedgerStore
         adapted = rules_for_accounts(rules, feature['review_accounts'])
         def current():
@@ -760,24 +741,14 @@ class ReviewJob:
                     continue
                 result = request_review(payloads, adapted, self._key, self.cancel, self.client_factory, current,
                     parties, {'facts': feature['facts'], 'background': feature['background']})
-            elif provider == 'bailian':
-                if not self._bailian_key or self._bailian_exhausted.is_set():
-                    continue
-                bailian_rules = copy.deepcopy(adapted)
-                bailian_rules['model'] = BAILIAN_MODEL
-                def factory(**options):
-                    return DecisionClient(**options, endpoint=self._bailian_endpoint, post_fn=self.bailian_post or post,
-                        cancelled=self.cancel.is_set, before_send=current)
-                result = request_review(payloads, bailian_rules, self._bailian_key, self.cancel, factory, current,
-                    parties, {'facts': feature['facts'], 'background': feature['background']})
             else:
                 result = flash_review(payloads, adapted, self._deepseek_key, self.cancel, before_send=current,
                     parties=parties, features=feature['facts'], background=feature['background'],
                     chat_fn=self.deepseek_chat or chat)
             attempts += result['attempts']
             if (result.get('quota') or result.get('unavailable')) and provider != 'deepseek':
-                (self._jev_exhausted if provider == 'jev' else self._bailian_exhausted).set()
-                reasons.append(result['error'] if result.get('unavailable') else ('Jev' if provider == 'jev' else '百炼') + ' 余额或额度不足')
+                self._jev_exhausted.set()
+                reasons.append(result['error'] if result.get('unavailable') else 'Jev 余额或额度不足')
                 continue
             if result['status'] == 'success':
                 for item in result['items']:

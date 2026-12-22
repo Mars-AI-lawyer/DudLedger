@@ -24,7 +24,7 @@ class ImportDialogTest(ImportUiCase):
         self.wait_review(dialog)
         self.suggest.assert_called_once()
         self.assertEqual(self.window.store.sources(), [])
-        self.assertEqual(dialog.import_button['text'], '确认导入')
+        self.assertEqual(dialog.import_button['text'], '确认导入（1 张表）')
         self.assertEqual(str(dialog.import_button['state']), 'normal')
         detail = dialog.detail.get('1.0', 'end')
         for text in ('表头第 1 行', '借方金额 ← 第 3 列', '拟导入 1 行', '10.00'):
@@ -193,7 +193,9 @@ class ImportDialogTest(ImportUiCase):
         dialog = self.dialog()
         self.wait_review(dialog)
         self.root.update_idletasks()
-        for widget in (dialog.import_button, dialog.agent_button, dialog.edit_button, dialog.retry_button, dialog.settings_button):
+        self.assertFalse(dialog.import_button.winfo_ismapped())
+        self.assertFalse(dialog.key_row.winfo_ismapped())
+        for widget in (dialog.agent_button, dialog.edit_button, dialog.cancel_button):
             self.assertTrue(widget.winfo_ismapped())
             self.assertLessEqual(widget.winfo_rootx() + widget.winfo_width(), dialog.winfo_rootx() + dialog.winfo_width())
             self.assertLessEqual(widget.winfo_rooty() + widget.winfo_height(), dialog.winfo_rooty() + dialog.winfo_height())

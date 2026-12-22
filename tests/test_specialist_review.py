@@ -267,24 +267,18 @@ class SpecialistReviewTest(unittest.TestCase):
         version = save_rules(self.store, rules)
         self.assertEqual(load_rules(self.store)[0], version)
         self.assertEqual(len(json.loads(batch_info(self.store, old_batch)['body_json'])['topics']), 62)
-        for provider in ('jev', 'deepseek', 'bailian'):
+        for provider in ('jev', 'deepseek'):
             with self.subTest(provider=provider):
                 captured = []
                 def flash(_key, payload):
                     captured.append(payload)
                     return {'choices': [{'message': {'content': json.dumps({
                         'hits': [{'id': 'U_EXPENSE', 'evidence': '报销文具'}], 'insufficient': False})}}]}
-                def bailian(_key, payload, endpoint):
-                    captured.append(payload)
-                    self.assertIn('U_EXPENSE', payload['questions'])
-                    return {'model': 'decision-model-preview', 'usage': {'input_tokens': 100},
-                        'answers': {key: decision_answer(key == 'U_EXPENSE') for key in payload['questions']}}
-                batch = prepare_batch(self.store, {'review_accounts': ['管理费用'], 'bailian_free_confirmed': provider == 'bailian'})
+                batch = prepare_batch(self.store, {'review_accounts': ['管理费用']})
                 self.assertEqual(batch_counts(self.store, batch)['total'], 2)
                 with patch.object(JevClient, 'hits', {'U_EXPENSE'}):
                     job = ReviewJob(self.store.path, batch, 'fake' if provider == 'jev' else '', JevClient,
-                        deepseek_key='fake' if provider == 'deepseek' else '', deepseek_chat=flash,
-                        bailian_key='fake' if provider == 'bailian' else '', bailian_post=bailian)
+                        deepseek_key='fake' if provider == 'deepseek' else '', deepseek_chat=flash)
                     job.start(self.store)
                     job.thread.join(5)
                 self.assertFalse(job.thread.is_alive())

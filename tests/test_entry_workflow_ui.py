@@ -31,20 +31,20 @@ class EntryWorkflowTest(unittest.TestCase):
     def test_import_creates_book_in_source_directory_without_extra_dialog(self):
         self.root.preferences.pop('book_location_mode', None)
         with patch('ledger_viewer.ui.filedialog.askopenfilenames', return_value=()), patch('ledger_viewer.ui.BatchImportDialog') as dialog:
-            self.app.import_file()
+            self.app.import_file(local_only=True)
             self.assertIsNone(self.app.store)
             dialog.assert_not_called()
         with patch('ledger_viewer.ui.filedialog.askopenfilenames', return_value=(str(self.source),)), \
              patch('ledger_viewer.ui.filedialog.asksaveasfilename') as save, \
              patch('ledger_viewer.ui.BatchImportDialog') as dialog:
-            self.app.import_file()
+            self.app.import_file(local_only=True)
             original = self.app.store.path
             self.assertEqual(original.resolve(), (self.base / 'sample.sqlite').resolve())
-            dialog.assert_called_once_with(self.app, [self.source])
-            self.app.import_file()
+            dialog.assert_called_once_with(self.app, [self.source], local_only=True)
+            self.app.import_file(local_only=True)
             self.assertEqual(self.app.store.path, original)
             second = self.root.new_window()
-            second.import_file()
+            second.import_file(local_only=True)
             self.assertEqual(second.store.path.resolve(), (self.base / 'sample-2.sqlite').resolve())
             self.assertTrue(original.exists())
             save.assert_not_called()
@@ -57,7 +57,7 @@ class EntryWorkflowTest(unittest.TestCase):
         self.assertEqual(self.root.preferences['book_location_mode'], 'fixed')
         with patch('ledger_viewer.ui.filedialog.askopenfilenames', return_value=(str(self.source),)), \
              patch('ledger_viewer.ui.BatchImportDialog'):
-            self.app.import_file()
+            self.app.import_file(local_only=True)
         self.assertEqual(self.app.store.path.resolve(), (chosen / 'sample.sqlite').resolve())
 
     def test_unwritable_folder_can_be_changed_or_cancelled(self):
@@ -68,7 +68,7 @@ class EntryWorkflowTest(unittest.TestCase):
              patch('ledger_viewer.ui.filedialog.askdirectory', return_value=''), \
              patch('ledger_viewer.ui.messagebox.showerror'), \
              patch('ledger_viewer.ui.BatchImportDialog') as dialog:
-            self.app.import_file()
+            self.app.import_file(local_only=True)
             self.assertIsNone(self.app.store)
             dialog.assert_not_called()
         alternative = self.base / 'alternative'
@@ -76,7 +76,7 @@ class EntryWorkflowTest(unittest.TestCase):
              patch('ledger_viewer.ui.filedialog.askdirectory', return_value=str(alternative)), \
              patch('ledger_viewer.ui.messagebox.showerror'), \
              patch('ledger_viewer.ui.BatchImportDialog'):
-            self.app.import_file()
+            self.app.import_file(local_only=True)
         self.assertEqual(self.app.store.path.resolve(), (alternative / 'sample.sqlite').resolve())
         self.assertEqual(bad_folder.read_text(), 'preserve')
 
@@ -163,7 +163,7 @@ class EntryWorkflowTest(unittest.TestCase):
         editor = next(w for w in widgets(dialog) if isinstance(w, tk.Text) and w.cget("state") == "normal")
         view = next(w for w in widgets(dialog) if isinstance(w, ttk.Treeview))
         hint = next(w for w in widgets(dialog) if isinstance(w, ttk.Label)
-                    and w.cget('text') == '顺序继承当前明细范围 · Enter 打开 · Esc 关闭')
+                    and w.cget('text') == '按当前明细顺序翻页 · Esc 关闭')
         self.assertTrue(hint.winfo_ismapped())
         self.assertLess(hint.winfo_rootx(), dialog.winfo_rootx() + dialog.winfo_width() / 2)
         compact_height = dialog.winfo_height()
@@ -172,14 +172,14 @@ class EntryWorkflowTest(unittest.TestCase):
         self.assertTrue(view.bbox(view.get_children()[-1]))
         self.assertEqual(list_marks(self.app.store), [])
         position = (dialog.winfo_x(), dialog.winfo_y())
-        button(dialog, '关注这张凭证').invoke()
+        button(dialog, '查看 / 写备注').invoke()
         self.root.update()
         self.assertEqual((dialog.winfo_x(), dialog.winfo_y()), position)
         self.assertTrue(editor.winfo_ismapped())
         self.assertGreater(dialog.winfo_height(), compact_height)
         self.assertEqual(list_marks(self.app.store), [])
         editor.insert('1.0', '待补合同')
-        button(dialog, '保存关注与注释').invoke()
+        self.assertTrue(dialog.note_draft.flush())
         self.assertEqual(list_marks(self.app.store)[0]['note'], '待补合同')
         button(dialog, '收起备注').invoke()
         self.root.update()
@@ -193,9 +193,8 @@ class EntryWorkflowTest(unittest.TestCase):
         editor = next(w for w in widgets(dialog) if isinstance(w, tk.Text) and w.cget("state") == "normal")
         self.assertFalse(editor.winfo_ismapped())
         self.assertEqual(editor.get('1.0', 'end-1c'), '待补合同')
-        button(dialog, '查看 / 编辑关注备注').invoke()
+        button(dialog, '查看 / 写备注').invoke()
         self.root.update()
-        checkbox = next(w for w in widgets(dialog) if isinstance(w, ttk.Checkbutton))
-        checkbox.invoke()
-        button(dialog, '保存关注与注释').invoke()
+        with patch('ledger_viewer.ui.messagebox.askyesno', return_value=True):
+            button(dialog, '取消关注').invoke()
         self.assertEqual(list_marks(self.app.store), [])

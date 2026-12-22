@@ -68,6 +68,7 @@ class IssueWorkbenchUITest(unittest.TestCase):
         self.app.refresh_marks()
         self.app.select_page('marks')
         self.root.update()
+        self.panel.back_to_directory()
         self.app.mark_selection.checked.update((self.key, self.second_key))
         self.app.mark_selection.refresh()
         with patch.object(self.panel, 'choose_issue', side_effect=lambda keys: self.panel.add_to_issue(self.other, keys)):
@@ -84,6 +85,7 @@ class IssueWorkbenchUITest(unittest.TestCase):
         self.assertEqual(choose.call_args.args[0], (self.key,))
 
     def test_cancelled_issue_chooser_does_not_write(self):
+        self.panel.back_to_directory()
         self.app.detail_selection.checked.add(self.key)
         self.app.detail_selection.refresh()
         self.app.detail_join.invoke()
@@ -317,7 +319,7 @@ class IssueWorkbenchUITest(unittest.TestCase):
         self.assertIn('窗口新输入', dialog.note_editor.get('1.0', 'end'))
         dialog.note_draft.baseline = dialog.note_draft.capture()
 
-    def test_note_sync_preserves_pending_unmark_in_other_window(self):
+    def test_note_sync_requires_confirmation_before_unmark(self):
         self.panel.add_to_issue(self.issue, self.key)
         binding = self.mark_binding()
         self.app.open_voucher(None, entry_id=self.entry['id'], edit_attention=True)
@@ -326,11 +328,15 @@ class IssueWorkbenchUITest(unittest.TestCase):
             for child in widget.winfo_children():
                 yield child
                 yield from descendants(child)
-        checkbox = next(w for w in descendants(dialog) if isinstance(w, ttk.Checkbutton))
-        checkbox.invoke()
+        unmark = next(w for w in descendants(dialog) if isinstance(w, ttk.Button) and w.cget('text') == '取消关注')
         binding['editor'].insert('end', '来自关注页')
         self.assertTrue(binding['draft'].flush())
-        self.assertFalse(self.root.tk.getboolean(dialog.getvar(checkbox.cget('variable'))))
+        self.assertIn('来自关注页', dialog.note_editor.get('1.0', 'end'))
+        with patch('ledger_viewer.ui.messagebox.askyesno', return_value=False):
+            unmark.invoke()
+        self.assertIn('来自关注页', list_marks(self.app.store)[0]['note'])
+        with patch('ledger_viewer.ui.messagebox.askyesno', return_value=True):
+            unmark.invoke()
         self.assertTrue(dialog.request_close())
         self.assertEqual(list_marks(self.app.store), [])
         self.assertEqual(issues.list_issues(self.app.store)[0]['count'], 1)

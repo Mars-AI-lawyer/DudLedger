@@ -9,12 +9,12 @@ from .widgets import RoundedButton, _rounded_points
 
 
 STEPS = (
-    ('先导入一份账簿', '选择 Excel，AI 识别前 20 行，核对后即可导入。复杂表格也能复制任务给自己的 Agent。', 'import', None),
+    ('先导入一份账簿', '先选本机处理或 DeepSeek，再选择表格。使用 DeepSeek 会发送前 20 行样本。复杂表格也能复制任务给自己的 Agent。', 'import', None),
     ('从科目开始查账', '这里按科目汇总账簿。导入后，选一个科目就能继续查看明细。', 'accounts', 'accounts'),
     ('双击，查看完整凭证', '在明细账中双击一行，即可查看完整凭证。需要跟进时，可添加关注和备注。', 'entries', 'entries'),
     ('把线索收集成问题', '在这里新建尽调问题，集中收集关联凭证和核查备注。后续跟进、整理材料更方便。', 'issues', None),
-    ('让 AI 辅助筛查', '选择科目和提示词，先预览再发送。Beta 审查会向模型企业发送日期、摘要、金额等信息，请酌情使用。', 'review', 'review'),
-    ('按需配置 AI 服务', '在“AI 服务”填写 DeepSeek 和百炼密钥。百炼已预填试用地址，也可按官方说明更换专属地址。', 'settings', None),
+    ('让 AI 辅助筛查', '选择科目和提示词，可预览发送内容，点击开始即发送。Beta 审查会向模型企业发送日期、摘要、金额等信息，请酌情使用。', 'review', 'review'),
+    ('按需配置 AI 服务', '在“AI 服务”填写 DeepSeek 或 Jev 密钥。导入识别使用 DeepSeek，凭证抽查优先使用 Jev。', 'settings', None),
 )
 
 

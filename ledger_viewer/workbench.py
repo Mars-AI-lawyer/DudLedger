@@ -165,6 +165,41 @@ class NoteHub:
         return True
 
 
+class JoinControl(ttk.Frame):
+    """Show the default target and allow a different destination without closing it."""
+
+    def __init__(self, parent, workbench, selected):
+        super().__init__(parent)
+        self.primary = ttk.Button(self, textvariable=workbench.join_caption, width=0,
+                                  command=lambda: workbench.join_selected(selected()))
+        self.primary.pack(side='left')
+        self.arrow = ttk.Menubutton(self, width=0)
+        menu = tk.Menu(self.arrow, tearoff=False)
+        menu.add_command(label='选择其他问题…', command=lambda: workbench.choose_issue(selected()))
+        menu.add_command(label='新建问题并加入…', command=lambda: workbench.create_with_selection(selected(), self))
+        self.arrow.configure(menu=menu)
+        workbench.app.navigation_tooltip.attach(self.primary, lambda:
+            '加入「' + workbench.issue_rows[workbench.join_target]['title'] + '」并同步关注'
+            if workbench.join_target in workbench.issue_rows else '选择或新建问题，同步关注所选凭证')
+
+        def update_arrow(*_):
+            if workbench.join_target:
+                self.arrow.pack(side='left')
+            else:
+                self.arrow.pack_forget()
+        token = workbench.join_caption.trace_add('write', update_arrow)
+        self.bind('<Destroy>', lambda _: workbench.join_caption.trace_remove('write', token))
+        update_arrow()
+        self.set_enabled(False)
+
+    def set_enabled(self, enabled):
+        for button in (self.primary, self.arrow):
+            button.configure(state='normal' if enabled else 'disabled')
+
+    def invoke(self):
+        return self.primary.invoke()
+
+
 class RightWorkbench(ttk.Frame):
     """One issue editor, rebuilt between docked and detached hosts after flushing."""
 
@@ -185,6 +220,8 @@ class RightWorkbench(ttk.Frame):
         self.window = None
         self.recent_issue_ids = []
         self._drag_highlight = None
+        self.join_caption = tk.StringVar(value="加入问题…")
+        self.join_target = None
         self.issue_body = None
         self.issue_id = None
         self.limit = 100
@@ -229,6 +266,8 @@ class RightWorkbench(ttk.Frame):
         from .table_tools import TableTools
         from .voucher_selection import VoucherSelection, CellTooltip, selection_bar
         self.issue_body = ttk.Frame(host)
+        for event in ("<Map>", "<Unmap>"):
+            self.issue_body.bind(event, lambda _: self.after_idle(self._sync_join_target))
         self.issue_body.columnconfigure(0, weight=1)
         self.issue_body.rowconfigure(1, weight=1)
         if host is self:
@@ -268,9 +307,9 @@ class RightWorkbench(ttk.Frame):
         self.details_body.grid(row=0, column=0, sticky='nsew')
         controls = ttk.Frame(self.details_body)
         controls.pack(fill='x')
-        self.back_button = ttk.Button(controls, text='‹ 返回问题列表', style="Ghost.TButton", command=self.back_to_directory)
+        self.back_button = ttk.Button(controls, text='‹ 列表', width=0, style="Ghost.TButton", command=self.back_to_directory)
         self.back_button.pack(side='left')
-        more = ttk.Menubutton(controls, text='更多')
+        more = ttk.Menubutton(controls, text='更多', width=0)
         more.pack(side='right')
         menu = tk.Menu(more, tearoff=False)
         menu.add_command(label='加入其他问题…', command=lambda: self.choose_issue(self.voucher_selection.action_keys()))
@@ -355,6 +394,7 @@ class RightWorkbench(ttk.Frame):
         return view
 
     def _display_issue_view(self):
+        self._sync_join_target()
         if self.view_mode == 'detail':
             self.directory_body.grid_remove()
             self.details_body.grid(row=0, column=0, sticky='nsew')
@@ -396,6 +436,7 @@ class RightWorkbench(ttk.Frame):
         self.issue_switch.configure(values=[item['title'] for item in items])
         current = self.issue_rows.get(self.issue_id)
         self.issue_switch_var.set(current['title'] if current else '')
+        self._sync_join_target()
 
     def _detail_tab_changed(self, _event=None):
         selected = self.detail_tabs.select()
@@ -864,6 +905,46 @@ class RightWorkbench(ttk.Frame):
                 self._display_issue_view()
             self.refresh_directory()
 
+    def _sync_join_target(self):
+        item = self.issue_rows.get(self.issue_id) if self.issues_visible and self.view_mode == 'detail' else None
+        self.join_target = self.issue_id if item else None
+        title = item['title'] if item else ''
+        short = title if len(title) <= 5 else title[:4] + '…'
+        label = f'加入「{short}」' if item else '加入问题…'
+        if label != self.join_caption.get():
+            self.join_caption.set(label)
+
+    def join_control(self, parent, selected):
+        return JoinControl(parent, self, selected)
+
+    def join_selected(self, keys):
+        if not keys:
+            return
+        if self.join_target and self.issues_visible and self.view_mode == 'detail' and self.join_target == self.issue_id:
+            self.add_to_issue(self.join_target, keys)
+        else:
+            self.choose_issue(keys)
+
+    def create_with_selection(self, keys, parent, on_created=None):
+        keys = tuple(dict.fromkeys(keys))
+        if not keys or not self.app.store or not self.flush():
+            return
+        title = simpledialog.askstring('新建问题并加入', f'将加入 {len(keys)} 张凭证并同步关注。请输入问题名称',
+                                       parent=parent.winfo_toplevel())
+        if title is None:
+            return
+        try:
+            before = sum(data.note_record(self.app.store, key) is not None for key in keys)
+            issue_id = data.create_issue_with_vouchers(self.app.store, title, keys)
+            attention = sum(data.note_record(self.app.store, key) is not None for key in keys) - before
+            self._after_add(issue_id, keys, {'added': len(keys), 'duplicates': 0, 'attention': attention})
+        except Exception as exc:
+            messagebox.showerror('无法加入', str(exc), parent=parent)
+            return
+        if on_created:
+            on_created()
+        self._offer_created_issue(issue_id)
+
     def choose_issue(self, keys):
         keys = (keys,) if isinstance(keys, str) else tuple(dict.fromkeys(keys))
         if not keys or not self.app.store or not self.flush():
@@ -908,17 +989,7 @@ class RightWorkbench(ttk.Frame):
             return 'break'
 
         def create():
-            title = simpledialog.askstring('新建问题并加入', '问题名称', parent=dialog)
-            if title is not None:
-                try:
-                    marked_before = sum(data.note_record(self.app.store, key) is not None for key in keys)
-                    issue_id = data.create_issue_with_vouchers(self.app.store, title, keys)
-                    attention = sum(data.note_record(self.app.store, key) is not None for key in keys) - marked_before
-                    self._after_add(issue_id, keys, {'added': len(keys), 'duplicates': 0, 'attention': attention})
-                    dialog.destroy()
-                    self._offer_created_issue(issue_id)
-                except Exception as exc:
-                    messagebox.showerror('无法加入', str(exc), parent=dialog)
+            self.create_with_selection(keys, dialog, dialog.destroy)
 
         footer = ttk.Frame(dialog, padding=(10, 6, 10, 10))
         footer.pack(fill='x')
@@ -1140,7 +1211,7 @@ class VoucherActions:
             menu = view.cell_tools.menu
             menu.add_separator()
             index = menu.index('end') + 1
-            menu.add_command(label='加入问题…', command=lambda: self.choose_from_view(view))
+            menu.add_command(label='选择或新建问题…', command=lambda: self.choose_from_view(view))
             if view is getattr(self.app, 'detail_view', None):
                 menu.add_command(label='关注所选', command=lambda: self.app.mark_selected_entry())
             def labels():

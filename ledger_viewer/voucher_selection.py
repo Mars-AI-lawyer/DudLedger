@@ -67,7 +67,9 @@ class VoucherSelection:
             self.info.set(f'已勾选 {len(self.checked)} 张凭证{suffix} · 后续操作使用勾选范围')
         else:
             keys = self.action_keys()
-            self.info.set(f'当前框选涉及 {len(keys)} 张凭证 · 尚未勾选' if keys else '')
+            tools = getattr(self.view, 'cell_tools', None)
+            rows = (tools.selection_range()[0] if tools else ()) or self.view.selection()
+            self.info.set(f'选中 {len(rows)} 行 · 涉及 {len(keys)} 张凭证 · 尚未勾选' if keys else '')
         base = self.info.get() or self.context
         if self.feedback:
             base = (base + ' · ' if base else '') + self.feedback
@@ -118,17 +120,36 @@ class VoucherSelection:
 def selection_bar(parent, selection):
     frame = ttk.Frame(parent, padding=(6, 2))
     frame.pack(side='bottom', fill='x', before=selection.view.master)
-    label = ttk.Label(frame, textvariable=selection.display_info, style='Hint.TLabel', wraplength=300)
+    summary = tk.StringVar()
+    label = ttk.Label(frame, textvariable=summary, style='Hint.TLabel', wraplength=300)
+    from .navigation import NavigationTooltip
+    NavigationTooltip(frame).attach(label, selection.display_info.get)
     label.grid(row=0, column=0, sticky='w')
     actions = ttk.Frame(frame)
     actions.grid(row=0, column=1, sticky='e')
     frame.columnconfigure(0, weight=1)
-    ttk.Button(actions, text='清空勾选', command=selection.clear).pack(side='right')
-    ttk.Button(actions, text='本页全选', command=selection.toggle_all).pack(side='right', padx=4)
+    ttk.Button(actions, text='清空勾选', width=0, command=selection.clear).pack(side='right')
+    ttk.Button(actions, text='本页全选', width=0, command=selection.toggle_all).pack(side='right', padx=4)
+    def update_summary(*_):
+        text = selection.display_info.get()
+        if frame.winfo_width() < 425:
+            text = (selection.info.get() or selection.feedback or selection.context).split(' · ')[0]
+            if selection.info.get():
+                text = text.replace(' 张凭证', ' 张')
+                if not selection.checked:
+                    text = selection.info.get().split(' · 尚未勾选')[0]
+            if len(text) > 22:
+                text = text[:21] + '…'
+        if summary.get() != text:
+            summary.set(text)
+    token = selection.display_info.trace_add("write", update_summary)
+    frame.bind('<Destroy>', lambda _: selection.display_info.trace_remove('write', token))
+
     def layout(_event=None):
+        update_summary()
         # Keep one adaptive status line; narrow windows hide secondary select-all
         # instead of growing an additional toolbar row.
-        compact = frame.winfo_width() < label.winfo_reqwidth() + actions.winfo_reqwidth() + 20
+        compact = frame.winfo_width() < 425
         select_all = getattr(frame, 'select_all_button', None)
         if select_all is not None:
             if compact:
@@ -137,7 +158,7 @@ def selection_bar(parent, selection):
                 select_all.pack(side='right', padx=4, before=frame.clear_button)
         reserved = actions.winfo_reqwidth() + sum(
             child.winfo_reqwidth() for child in frame.winfo_children()
-            if child not in (label, actions) and child.winfo_manager())
+            if child not in (label, actions) and child.winfo_manager() and child.grid_info().get('row') == 0)
         label.configure(wraplength=max(80, frame.winfo_width() - reserved - 24))
     frame.select_all_button = next(child for child in actions.winfo_children() if child.cget('text') == '本页全选')
     frame.clear_button = next(child for child in actions.winfo_children() if child.cget('text') == '清空勾选')

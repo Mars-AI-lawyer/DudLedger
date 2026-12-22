@@ -15,25 +15,24 @@ from .store import LedgerStore
 from .importer import format_money
 from .jev_mapping import get_api_key
 from .deepseek_mapping import get_api_key as get_deepseek_key
-from .bailian_review import get_api_key as get_bailian_key, DEFAULT_ENDPOINT as BAILIAN_ENDPOINT
 from .specialist_rules import ACCOUNTS, load_rules, review_accounts
 from .review_rules_ui import ReviewRulesDialog
 from .related_parties import party_names, review_party_context
-from .review_providers import order_description, preferred_provider
+from .review_providers import order_description
 from .jev_review import (BOUNDARY, STATUS_LABELS, SEND_FIELDS,
     ReviewJob, active_job, batch_counts, batch_info, discard_preview, digest,
     is_uncertain, prepare_batch, preview_page, recover_interrupted,
     refresh_staleness, save_feedback, test_connection, voucher_results, voucher_result_context)
 
 CONSENT_TEXT = ('本次将把所选账簿记录中的日期、科目、摘要、往来单位、辅助核算、非零一侧的借贷金额，'
-    '以及当前账套尽调主体名单中的名称、别名、身份及与目标公司关系（不含备注），按本次优先顺序使用阿里百炼决策模型、TypeSafe Jev、DeepSeek Flash（不思考）；前一级未配置、额度不足或服务不可用时尝试下一级，'
-    '用于筛选值得法律尽调律师进一步查看的凭证。百炼仅在使用者确认免费可用后启用；未确认时跳过。\n\n'
+    '以及当前账套尽调主体名单中的名称、别名、身份及与目标公司关系（不含备注），按本次优先顺序使用 TypeSafe Jev、DeepSeek Flash（不思考）；前一级未配置、额度不足或服务不可用时尝试下一级，'
+    '用于筛选值得法律尽调律师进一步查看的凭证。\n\n'
     '同时提供本次启用的专项问题及明确取得的历史背景。'
     '这些字段可能包含客户商业信息或个人信息。请确认本次使用符合项目的保密安排，并仅选择本次审查所需的范围。'
     '先按所选科目定位凭证，再发送同一凭证的完整分录作为上下文；不会因此扫描银行存款等其他科目的全部凭证。'
     '部分凭证附带同名往来单位90日内同币种、同金额的历史候选（最多20条，不证明资金流转或长期挂账）。'
     '原始账簿文件不会上传，具体发送内容可在下方逐页预览。\n\n'
-    '三种模型均逐项按提示词判断命中或不命中，不另设分档、概率阈值或金额占比筛选。最终由律师核查。')
+    '两种模型均逐项按提示词判断命中或不命中，不另设分档、概率阈值或金额占比筛选。最终由律师核查。')
 
 
 def wrapped_label(parent, **options):
@@ -112,7 +111,7 @@ def sent_snapshot_content(group):
     return '\n\n'.join(blocks) or '（本批次未保存可显示的发送内容）'
 
 
-def launch_connection_test(parent, status, *, provider='jev', api_key=None, endpoint=BAILIAN_ENDPOINT):
+def launch_connection_test(parent, status, *, api_key=None):
     key = api_key if api_key is not None else get_api_key()
     if not key:
         messagebox.showinfo('尚未设置密钥', '请先输入并保存 API Key。', parent=parent)
@@ -124,11 +123,7 @@ def launch_connection_test(parent, status, *, provider='jev', api_key=None, endp
     status.set('正在使用固定虚构内容测试连接…')
     def work():
         try:
-            if provider == 'bailian':
-                from .bailian_review import test_connection as test_bailian
-                result = test_bailian(key, endpoint)
-            else:
-                result = test_connection(key)
+            result = test_connection(key)
             queue.put('连接成功（仅发送虚构样例）' if result['status'] == 'success' else result.get('error', '连接测试取消'))
         except Exception:
             queue.put('连接测试失败，请检查网络与密钥')
@@ -160,14 +155,14 @@ class ConsentDialog(tk.Toplevel):
         info = batch_info(self.store, batch_id)
         scope = json.loads(info['scope_json'])
         description = []
-        labels = {'account': '科目', 'search': '关键词', 'fiscal_year': '年度', 'period': '期间', 'source_ids': '来源编号', 'include_descendants': '包含下级科目', 'review_accounts': '专项科目', 'bailian_endpoint': '百炼接口'}
+        labels = {'account': '科目', 'search': '关键词', 'fiscal_year': '年度', 'period': '期间', 'source_ids': '来源编号', 'include_descendants': '包含下级科目', 'review_accounts': '专项科目'}
         for field, value in scope.items():
             if field == 'review_accounts':
                 description.append('专项科目：' + ('、'.join(value) if value else '全部已设置科目（未选择 = 全部）'))
             elif value and field in labels:
                 description.append(f'{labels[field]}：' + ('、'.join(value) if isinstance(value, list) else str(value)))
         wrapped_label(self, text='本次将选定凭证及其完整分录、尽调主体名单和程序特征发送至下列模型服务；可能包含客户商业信息或个人信息，请确认符合项目保密安排。原始文件不上传。完整说明、名单及实际发送字段见下方预览。', wraplength=750, padding=12).pack(fill='x')
-        order = order_description(scope.get('preferred_provider'), bailian_enabled=scope.get('bailian_free_confirmed') is True)
+        order = order_description()
         wrapped_label(self, text='本次优先顺序：' + order, padding=(12, 0)).pack(fill='x')
         scope_note = '；按专项科目新建范围，不继承当前明细筛选' if 'review_accounts' in scope else ''
         wrapped_label(self, text=f'账套：{self.store.path.name}\n范围：' + ('；'.join(description) or '全部明细分录') + scope_note + f'\n共 {self.total} 条分录，归为 {self.voucher_total} 张凭证／无号来源行；每张凭证去重合并后核查（相同行合并金额并标注次数，仅发送非零一侧金额）；超长内容分段 · 规则 v{info["rule_id"]} · {info["model"]}', padding=(12, 4), wraplength=750).pack(fill='x')
@@ -180,10 +175,10 @@ class ConsentDialog(tk.Toplevel):
         self.preview = read_only_text(self, '', height=13)
         bottom = ttk.Frame(self, padding=10)
         bottom.pack(side='bottom', fill='x', before=self.preview.frame)
-        ttk.Button(bottom, text='上一页', command=lambda: self._page(-1)).pack(side='left')
+        ttk.Button(bottom, text='上一页', width=0, command=lambda: self._page(-1)).pack(side='left')
         self.page_label = tk.StringVar()
         ttk.Label(bottom, textvariable=self.page_label).pack(side='left', padx=8)
-        ttk.Button(bottom, text='下一页', command=lambda: self._page(1)).pack(side='left')
+        ttk.Button(bottom, text='下一页', width=0, command=lambda: self._page(1)).pack(side='left')
         self.confirm = ttk.Button(bottom, text='确认并开始审查', command=self._confirm)
         self.confirm.pack(side='right')
         cancel = ttk.Button(bottom, text='取消', command=self._cancel)
@@ -247,23 +242,34 @@ class ReviewPanel(ttk.Frame):
         actions.pack(fill='x')
         run_actions = ttk.Frame(actions)
         settings_actions = ttk.Frame(actions)
-        self.start_button = ttk.Button(run_actions, text='开始 AI 专项抽查', command=self.new_batch, style='Accent.TButton')
+        self.start_button = ttk.Button(run_actions, text='开始 AI 专项抽查', width=0, command=self.new_batch, style='Accent.TButton')
         self.start_button.pack(side='left')
-        self.cancel_button = ttk.Button(run_actions, text='停止', command=self.cancel, state='disabled')
+        self.cancel_button = ttk.Button(run_actions, text='停止', width=0, command=self.cancel, state='disabled')
         self.cancel_button.pack(side='left', padx=5)
-        self.more_button = ttk.Button(settings_actions, text='更多选项 ▾', style="Ghost.TButton", command=self._toggle_options)
+        self.preview_button = ttk.Button(settings_actions, text='预览发送内容', width=0,
+                                         command=lambda: self.new_batch(preview=True))
+        self.preview_button.pack(side='left')
+        self.more_button = ttk.Button(settings_actions, text='批次与筛选 ▾', width=0, style="Ghost.TButton", command=self._toggle_options)
         self.more_button.pack(side='right')
         review_toolbar(actions, run_actions, settings_actions)
-        wrapped_label(self, text='点击开始会向已配置的 AI 服务发送所选凭证分录、尽调主体信息及必要的历史背景；不上传原文件。',
+        wrapped_label(self, text='开始即向 AI 发送所选凭证分录、尽调主体信息及必要历史背景，不上传原文件。',
                       style='Hint.TLabel', padding=(8, 2), wraplength=1050).pack(fill='x')
         self.overview = tk.StringVar(value='待核 0 张 · 当前批次：尚无审查批次')
-        wrapped_label(self, textvariable=self.overview, padding=(8, 2), wraplength=1050).pack(fill='x')
+        self.overview_label = wrapped_label(self, textvariable=self.overview, padding=(8, 2), wraplength=1050)
+        self.overview_label.pack(fill='x')
+        self._narrow_window = False
+        self._last_counts = None
+        self._small_window = False
+        self._scope_auto_hidden = False
         self.scope_summary = tk.StringVar()
         self.options = ttk.Frame(self)
         self.scope_options = ttk.LabelFrame(self, padding=(6, 2))
-        scope_label = ttk.Label(self.scope_options, textvariable=self.scope_summary)
+        scope_label = ttk.Button(self.scope_options, textvariable=self.scope_summary,
+                                 command=self._toggle_scope, style='Ghost.TButton')
         self.scope_options.configure(labelwidget=scope_label)
         self.scope_options.pack(fill='x', padx=6)
+        # Keep geometry propagation active when the last row is collapsed.
+        ttk.Frame(self.scope_options, height=1).pack(fill='x')
         self.account_host = ttk.Frame(self.scope_options)
         self.account_host.pack(fill='x')
         self.account_host.columnconfigure(0, weight=1)
@@ -279,10 +285,10 @@ class ReviewPanel(ttk.Frame):
         self.review_accounts = {}
         self.refresh_accounts()
         self.progress = tk.StringVar(value='尚未开始抽查。')
-        self.progress_label = wrapped_label(self, textvariable=self.progress, padding=7, wraplength=1050)
+        self.progress_label = wrapped_label(self, textvariable=self.progress, padding=(7, 2), wraplength=1050)
         self.progress_label.pack(fill='x')
         self.progress_bar = ttk.Progressbar(self, mode='determinate', maximum=1, value=0)
-        self.progress_bar.pack(fill='x', padx=8, pady=(0, 7))
+        self.progress_bar.pack(fill='x', padx=8, pady=(0, 3))
         primary_lanes = ttk.Frame(self, padding=(6, 0, 6, 4))
         primary_lanes.pack(fill='x')
         self.lane = tk.StringVar(value='candidates')
@@ -321,27 +327,28 @@ class ReviewPanel(ttk.Frame):
         bulk = ttk.Frame(self, padding=(6, 0, 6, 4))
         bulk.pack(fill='x', before=self.view.master)
         bulk_actions = ttk.Frame(bulk)
-        self.select_page_button = ttk.Button(bulk_actions, text='全选本页', command=self._select_page)
+        self.select_page_button = ttk.Button(bulk_actions, text='全选本页', width=0, command=self._select_page)
         self.select_page_button.pack(side='left')
-        self.mark_button = ttk.Button(bulk_actions, text='关注', command=self._mark_selected, state='disabled')
+        self.mark_button = ttk.Button(bulk_actions, text='关注', width=0, command=self._mark_selected, state='disabled')
         self.mark_button.pack(side='left', padx=5)
-        self.join_button = ttk.Button(bulk_actions, text='加入问题工作台…', command=self._join_selected, state='disabled')
+        self.join_button = self.app.workbench.join_control(bulk_actions, self._selected_keys)
         self.join_button.pack(side='left')
         self.selection_label = tk.StringVar()
         selection = ttk.Label(bulk, textvariable=self.selection_label, style='Hint.TLabel')
         review_toolbar(bulk, bulk_actions, selection)
+        self.app.navigation_tooltip.attach(selection, lambda: '双击查看详情，按住 ⌘ 或 Ctrl 可多选')
         self._update_bulk_actions()
         bottom = ttk.Frame(self, padding=6)
         bottom.pack(side='bottom', fill='x', before=self.view.master)
         self.count_label = tk.StringVar()
         result_info = wrapped_label(bottom, textvariable=self.count_label, wraplength=220)
         paging = ttk.Frame(bottom)
-        self.result_prev = ttk.Button(paging, text='上一页', command=lambda: self._result_page(-1), state='disabled')
+        self.result_prev = ttk.Button(paging, text='上一页', width=0, command=lambda: self._result_page(-1), state='disabled')
         self.result_prev.pack(side='left')
-        self.result_next = ttk.Button(paging, text='下一页', command=lambda: self._result_page(1), state='disabled')
+        self.result_next = ttk.Button(paging, text='下一页', width=0, command=lambda: self._result_page(1), state='disabled')
         self.result_next.pack(side='left', padx=3)
-        ttk.Button(paging, text='查看详情', command=self.open_detail).pack(side='left')
-        review_toolbar(bottom, result_info, paging, text_width=210)
+        ttk.Button(paging, text='查看详情', width=0, command=self.open_detail).pack(side='left')
+        review_toolbar(bottom, result_info, paging, text_width=115)
         from .empty_state import EmptyState
         self.empty_initial = EmptyState(self.view.master, 'entries', '还没有 AI 审查结果',
             '请在上方选择抽查科目并开始。')
@@ -349,6 +356,7 @@ class ReviewPanel(ttk.Frame):
             '可切换到全部结果，看看本批次已分析的其他凭证。', '查看全部结果', self._show_all_results)
         self._poll_id = self.after(200, self._poll)
         self.bind("<Destroy>", self._destroyed, add="+")
+        self.bind("<Configure>", self._fit_scope, add="+")
 
     def refresh_accounts(self):
         names = review_accounts(load_rules(self.app.store)[1]) if self.app.store else ACCOUNTS
@@ -393,10 +401,57 @@ class ReviewPanel(ttk.Frame):
             self.account_canvas.yview_scroll(-1 if event.delta > 0 else 1, 'units')
         return 'break'
 
+    def _fit_scope(self, event):
+        if event.widget is not self or event.height <= 1:
+            return
+        narrow = event.width < 580
+        if narrow != self._narrow_window:
+            self._narrow_window = narrow
+            self.start_button.configure(text='开始抽查' if narrow else '开始 AI 专项抽查')
+            self.preview_button.configure(text='发送预览' if narrow else '预览发送内容')
+            self.select_page_button.configure(text='全选' if narrow else '全选本页')
+        small = event.height < 500
+        if small == self._small_window:
+            return
+        self._small_window = small
+        self._fit_overview()
+        if self.batch_id and not self.preparing and self.app.store:
+            self.after_idle(self._fit_progress)
+        if small and self.account_host.winfo_manager():
+            self._toggle_scope()
+            self._scope_auto_hidden = True
+        elif not small and self._scope_auto_hidden:
+            self._toggle_scope()
+
+    def _fit_progress(self):
+        if self.winfo_exists() and self.batch_id and self.app.store and not self.preparing and self._last_counts:
+            batch, counts, info = self._last_counts
+            if batch == (self.app.store.path, self.batch_id):
+                self._show_counts(counts, info)
+
+    def _fit_overview(self):
+        if self._small_window and (self.options.winfo_manager() or self.account_host.winfo_manager()):
+            self.overview_label.pack_forget()
+        elif not self.overview_label.winfo_manager():
+            self.overview_label.pack(fill='x', before=self.scope_options)
+
+    def _toggle_scope(self):
+        self._scope_auto_hidden = False
+        if self._small_window and self.options.winfo_manager() and not self.account_host.winfo_manager():
+            self._toggle_options()
+        if self.account_host.winfo_manager():
+            self.account_host.pack_forget()
+        else:
+            self.account_host.pack(fill="x")
+            self.after_idle(self._layout_account_choices)
+        self._fit_overview()
+        self._update_scope_summary()
+
     def _update_scope_summary(self):
         selected = [name for name, var in self.review_accounts.items() if var.get()]
         scope = f'已选 {len(selected)} 个' if selected else f'未勾选即全部（{len(self.review_accounts)} 个）'
-        self.scope_summary.set(f'抽查科目 · {scope}')
+        arrow = '▾' if self.account_host.winfo_manager() else '▸'
+        self.scope_summary.set(f'{arrow} 抽查科目 · {scope}')
 
     def _render_categories(self, counts):
         selected = self.category.get()
@@ -443,10 +498,13 @@ class ReviewPanel(ttk.Frame):
     def _toggle_options(self):
         if self.options.winfo_manager():
             self.options.pack_forget()
-            self.more_button.configure(text='更多选项 ▾')
+            self.more_button.configure(text='批次与筛选 ▾')
         else:
+            if self._small_window and self.account_host.winfo_manager():
+                self._toggle_scope()
             self.options.pack(fill='x', padx=6, before=self.progress_label)
-            self.more_button.configure(text='更多选项 ▴')
+            self.more_button.configure(text='批次与筛选 ▴')
+        self._fit_overview()
 
     def _show_all_results(self):
         self.lane.set('all')
@@ -474,9 +532,6 @@ class ReviewPanel(ttk.Frame):
         if self.preparing or self.app.import_busy:
             return
         store = self.app.store
-        scope = {**scope, 'preferred_provider': preferred_provider(self.app.controller.preferences.get('review_preferred_provider')),
-                 'bailian_free_confirmed': self.app.controller.preferences.get('bailian_free_confirmed') is True,
-                 'bailian_endpoint': self.app.controller.preferences.get('bailian_endpoint', BAILIAN_ENDPOINT)}
         def finish(batch_id):
             if self.app.store is not store:
                 return
@@ -521,7 +576,7 @@ class ReviewPanel(ttk.Frame):
             lambda value: self.progress.set(f'正在本机整理凭证：{value}；尚未发送数据'))
 
     def _start_prepared_batch(self, store, batch_id):
-        job = ReviewJob(store.path, batch_id, get_api_key(), deepseek_key=get_deepseek_key(), bailian_key=get_bailian_key())
+        job = ReviewJob(store.path, batch_id, get_api_key(), deepseek_key=get_deepseek_key())
         job.start(store)
         self.batch_id = batch_id
         self.job = job
@@ -605,8 +660,17 @@ class ReviewPanel(ttk.Frame):
         total = counts['vouchers']
         done = counts['finished_vouchers']
         self.progress_bar.configure(maximum=max(1, total), value=done)
+        self._last_counts = ((self.app.store.path, self.batch_id), counts, info)
+        self._show_counts(counts, info)
+
+    def _show_counts(self, counts, info):
+        total = counts['vouchers']
+        done = counts['finished_vouchers']
         percent = done / total * 100 if total else 0
         status = STATUS_LABELS.get(info['status'], info['status'])
+        if self._small_window:
+            self.progress.set(f"{status} · 成功 {counts['successful_vouchers']}/{total} 张 · 失败 {counts['failed_vouchers']} · 跳过 {counts['skipped_vouchers']}")
+            return
         self.progress.set(f"{status} · 已处理 {done}/{total} 张（{percent:.0f}%） · 成功 {counts['successful_vouchers']} · 失败 {counts['failed_vouchers']} · 低价值未送审 {counts['skipped_vouchers']}")
 
     def _result_page(self, direction):
@@ -622,7 +686,7 @@ class ReviewPanel(ttk.Frame):
             self._update_bulk_actions()
             self.progress_bar.configure(maximum=1, value=0)
             self.overview.set('待核 0 张 · 当前批次：尚无审查批次')
-            self.count_label.set('尚无结果，选择科目后点击“开始 AI 专项抽查”。')
+            self.count_label.set('尚无结果')
             self.empty_results.hide()
             self.empty_initial.show()
             self.result_prev.configure(state='disabled')
@@ -673,7 +737,12 @@ class ReviewPanel(ttk.Frame):
             return
         groups, unfiltered, pending, rules, counts, info, self._totals_cache = result
         self._counts(counts, info)
-        self.overview.set(f'待核 {pending} 张 · 当前批次：{self.batch.get()}')
+        filters = []
+        if self.category.get() != '全部':
+            filters.append(self.category.get())
+        if self.show_ignored.get():
+            filters.append('含已忽略')
+        self.overview.set(' · '.join([f'待核 {pending} 张', f'当前批次：{self.batch.get()}', *filters]))
         if self.app.store.large_book() and not self._visible():
             self._rows_dirty = True
             return
@@ -717,8 +786,7 @@ class ReviewPanel(ttk.Frame):
         self.view.delete(*old_items)
         self._result_scope = (*scope[:-1], self.result_offset)
         self._update_bulk_actions()
-        modifier = '⌘' if self.tk.call('tk', 'windowingsystem') == 'aqua' else 'Ctrl'
-        self.count_label.set(f'共 {total:,} 张 · 第 {self.result_offset // 500 + 1}/{max(1, (total + 499) // 500)} 页 · {modifier}/Shift 多选，双击看详情')
+        self.count_label.set(f'共 {total:,} 张 · 第 {self.result_offset // 500 + 1}/{max(1, (total + 499) // 500)} 页')
 
     def _actionable(self, group):
         return group['local_total'] > 0 and not any(row['stale'] for row in group['lines'])
@@ -731,8 +799,8 @@ class ReviewPanel(ttk.Frame):
     def _update_bulk_actions(self, _event=None):
         count = len(self._selected_keys())
         skipped = len(self.view.selection()) - count if self._result_scope is not None else 0
-        for button in (self.mark_button, self.join_button):
-            button.configure(state='normal' if count else 'disabled')
+        self.mark_button.configure(state='normal' if count else 'disabled')
+        self.join_button.set_enabled(bool(count))
         can_select = self._result_scope is not None and any(self._actionable(group) for group in self.rows.values())
         self.select_page_button.configure(state='normal' if can_select else 'disabled')
         self.selection_label.set(f'已选 {count} 张' + (f' · 跳过 {skipped} 张历史凭证' if skipped else ''))
@@ -752,7 +820,7 @@ class ReviewPanel(ttk.Frame):
     def _join_selected(self):
         keys = self._selected_keys()
         if keys:
-            self.app.workbench.choose_issue(keys)
+            self.app.workbench.join_selected(keys)
 
     def open_detail(self, _event=None):
         if self._result_scope is None:
@@ -889,7 +957,8 @@ class ReviewDetail(tk.Toplevel):
         self.ignore_var = tk.BooleanVar(value=group['feedback'] == 'ignore')
         self.ignore_check = ttk.Checkbutton(self.actions, text='忽略此线索', variable=self.ignore_var, command=self._save_ignore)
         self.ignore_check.grid(row=0, column=2, sticky='w', padx=8)
-        self.issue_button = ttk.Button(self.actions, text='加入尽调问题…', command=lambda: self.app.workbench.choose_issue([group['key']]))
+        self.issue_button = self.app.workbench.join_control(self.actions, lambda: [group['key']])
+        self.issue_button.set_enabled(not self.historical)
         self.issue_button.grid(row=0, column=3, columnspan=2, sticky='e')
         self.calculator_button = ttk.Button(self.actions, text='计算器', command=self.cell_tools.toggle)
         self.calculator_button.grid(row=0, column=5, sticky='e', padx=(6, 0))
@@ -899,7 +968,7 @@ class ReviewDetail(tk.Toplevel):
         self.note_toggle = ttk.Button(self.actions, text=collapsed, command=self._toggle_notes)
         self.note_toggle.grid(row=1, column=0, columnspan=2, sticky='w', pady=3)
         if self.historical:
-            for widget in (self.ignore_check, self.issue_button, self.note_toggle):
+            for widget in (self.ignore_check, self.note_toggle):
                 widget.configure(state='disabled')
         self.note_area = ttk.Frame(self.detail_panes, padding=(2, 8, 2, 0))
         self.attention = tk.BooleanVar(value=bool(existing_mark))

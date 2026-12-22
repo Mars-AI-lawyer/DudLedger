@@ -19,7 +19,7 @@ def normalize_shortcut(value):
         raise ValueError('最后一个按键请使用英文字母或数字。')
     # Avoid taking over the application's existing navigation and system actions.
     normalized = '+'.join([m for m in MODIFIERS if m in modifiers] + [key])
-    if normalized in {'Ctrl+C', 'Ctrl+V', 'Ctrl+X', 'Ctrl+A', 'Ctrl+Z', 'Ctrl+O', 'Ctrl+I',
+    if normalized in {'Cmd+F', 'Ctrl+F', 'Ctrl+C', 'Ctrl+V', 'Ctrl+X', 'Ctrl+A', 'Ctrl+Z', 'Ctrl+O', 'Ctrl+I',
                       'Cmd+C', 'Cmd+V', 'Cmd+X', 'Cmd+A', 'Cmd+Z', 'Cmd+O', 'Cmd+I',
                       'Ctrl+Shift+L', 'Shift+Cmd+L', 'Cmd+Q', 'Cmd+W', 'Alt+F4'}:
         raise ValueError('此快捷键已用于常见编辑或窗口操作，请换一个组合。')

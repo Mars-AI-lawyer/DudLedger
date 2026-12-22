@@ -6,7 +6,7 @@ from tkinter import ttk
 from unittest.mock import patch
 
 import test_jev_ui as legacy_ui
-from test_specialist_review import decision_answer
+from ledger_viewer.ui import SettingsDialog
 from ledger_viewer.jev_review import ReviewJob, prepare_batch, batch_counts, batch_info
 from ledger_viewer.jev_ui import ConsentDialog, ReviewDetail, ReviewRulesDialog
 from ledger_viewer.specialist_rules import ACCOUNTS, load_rules
@@ -128,7 +128,7 @@ class SpecialistUITest(unittest.TestCase):
         reopened.destroy()
 
     def test_flash_confirm_results_and_full_voucher_details(self):
-        batch = prepare_batch(self.app.store, {'review_accounts': ['其他应付款'], 'bailian_free_confirmed': True})
+        batch = prepare_batch(self.app.store, {'review_accounts': ['其他应付款']})
         dialog = ConsentDialog(self.panel, batch)
         self.root.update()
         self.assertIn('股东借款', dialog.preview.get('1.0', 'end'))
@@ -140,7 +140,7 @@ class SpecialistUITest(unittest.TestCase):
                 'hits': [{'id': 'OP01', 'evidence': '股东借款'}], 'insufficient': False})}}]}
         def factory(job, path, batch_id, api_key, **options):
             original(job, path, batch_id, api_key, deepseek_chat=flash, **options)
-        with patch('ledger_viewer.jev_ui.get_api_key', return_value=''), patch('ledger_viewer.jev_ui.get_bailian_key', return_value=''), patch('ledger_viewer.jev_ui.get_deepseek_key', return_value='fictional-key'), patch.object(ReviewJob, '__init__', factory):
+        with patch('ledger_viewer.jev_ui.get_api_key', return_value=''), patch('ledger_viewer.jev_ui.get_deepseek_key', return_value='fictional-key'), patch.object(ReviewJob, '__init__', factory):
             dialog._confirm()
             self.panel.job.thread.join(5)
         self.panel.refresh()
@@ -160,66 +160,35 @@ class SpecialistUITest(unittest.TestCase):
         self.assertIn('OP01', content)
         self.assertNotIn('相关度', content)
         with patch.object(self.app.workbench, 'choose_issue') as choose:
-            button = next(widget for widget in detail.actions.winfo_children()
-                          if isinstance(widget, ttk.Button) and widget.cget('text') == '加入尽调问题…')
-            button.invoke()
+            detail.issue_button.invoke()
         choose.assert_called_once_with([group['key']])
         detail.destroy()
 
-    def test_bailian_result_shows_prompt_decisions_without_probability(self):
-        batch = prepare_batch(self.app.store, {'review_accounts': ['其他应付款'], 'bailian_free_confirmed': True})
-        def post(key, payload, endpoint):
-            return {'model': 'decision-model-preview', 'answers': {key: decision_answer(key == 'OP01') for key in payload['questions']},
-                'usage': {'input_tokens': 100}}
-        job = ReviewJob(self.app.store.path, batch, '', bailian_key='fictional-key', bailian_post=post)
+    def test_jev_result_shows_prompt_decisions_without_probability(self):
+        batch = prepare_batch(self.app.store, {'review_accounts': ['其他应付款']})
+        from test_specialist_review import JevClient
+        job = ReviewJob(self.app.store.path, batch, 'fictional-key', JevClient)
         job.start(self.app.store)
         job.thread.join(5)
         self.panel.batch_id = batch
         self.panel.refresh()
         self.root.update()
         group = next(iter(self.panel.rows.values()))
-        self.assertEqual(group['provider'], 'bailian')
+        self.assertEqual(group['provider'], 'jev')
         self.assertIsNone(group['score'])
         detail = ReviewDetail(self.panel, group)
-        self.assertIn('decision-model-preview', detail._json_content())
-        self.assertIn('百炼', detail._json_content())
+        self.assertIn('jev-1.14.0', detail._json_content())
+        self.assertIn('Jev', detail._json_content())
         self.assertIn('OP01 股东及关联方借款：命中', detail._json_content())
         self.assertNotIn('概率', detail._json_content())
         self.assertNotIn('相关度', detail._json_content())
         detail.destroy()
 
-    def test_ai_settings_save_bailian_key_and_jev_optional_priority(self):
-        from ledger_viewer.ui import SettingsDialog
-        credentials = {'key': ''}
-        def save_key(value):
-            credentials['key'] = value
-        def delete_key():
-            credentials['key'] = ''
-        with patch.dict(self.app.controller.preferences, {}, clear=True), \
-            patch.object(self.app.controller, '_save_preferences') as save_preferences, \
-            patch('ledger_viewer.ui.get_api_key', return_value=''), \
-            patch('ledger_viewer.ui.deepseek_get_api_key', return_value=''), \
-            patch('ledger_viewer.ui.bailian_get_api_key', side_effect=lambda: credentials['key']), \
-            patch('ledger_viewer.ui.bailian_save_api_key', side_effect=save_key), \
-            patch('ledger_viewer.ui.bailian_delete_api_key', side_effect=delete_key):
-            dialog = SettingsDialog(self.app)
-            self.root.update()
-            self.assertEqual(dialog.review_preferred.get(), '百炼优先（默认）')
-            self.assertEqual(dialog.provider_tabs.index(dialog.provider_tabs.select()), 0)
-            self.assertEqual(dialog.bailian_entry.cget('show'), '•')
-            self.assertLess(dialog.winfo_reqheight(), self.root.winfo_screenheight())
-            dialog.bailian_key.set('fictional-bailian-key')
-            self.assertTrue(dialog._save_bailian_key())
-            self.assertEqual(credentials['key'], 'fictional-bailian-key')
-            dialog._delete_bailian_key()
-            self.assertFalse(credentials['key'])
-            dialog.bailian_key.set('fictional-bailian-key')
-            dialog.review_preferred.set('Jev 优先')
-            dialog._finish()
-            self.assertEqual(credentials['key'], 'fictional-bailian-key')
-            self.assertEqual(self.app.controller.preferences['review_preferred_provider'], 'bailian')
-            self.assertIn('/systemone', self.app.controller.preferences['bailian_endpoint'])
-            save_preferences.assert_called_once()
+    def test_retired_service_is_absent_from_settings(self):
+        dialog = SettingsDialog(self.app, ai=True)
+        self.assertFalse(hasattr(dialog, 'bailian_entry'))
+        self.assertFalse(hasattr(dialog, 'review_preferred'))
+        dialog.destroy()
 
     def test_specialist_minimum_layout_keeps_controls_visible(self):
         self.app.select_page('review')

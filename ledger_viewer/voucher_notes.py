@@ -96,6 +96,30 @@ def mark_for_entry(store: LedgerStore, entry_id: int):
     return store.db.execute("SELECT * FROM voucher_marks WHERE voucher_key=?", (voucher_key(row),)).fetchone()
 
 
+def mark_status(lines, mark):
+    if not lines:
+        return "未匹配"
+    return "内容变化" if voucher_signature(lines) != mark["signature"] else "正常"
+
+
+def source_locations(lines):
+    groups = {}
+    for line in lines:
+        key = (line['original_path'] or line['filename'], line['sheet'])
+        groups.setdefault(key, set()).add(int(line['row_no']))
+    locations = []
+    for (path, sheet), rows in groups.items():
+        ranges = []
+        for row in sorted(rows):
+            if ranges and ranges[-1][1] + 1 == row:
+                ranges[-1][1] = row
+            else:
+                ranges.append([row, row])
+        numbers = '、'.join(str(a) if a == b else f'{a}–{b}' for a, b in ranges)
+        locations.append(f'{path} / {sheet} · 第 {numbers} 行')
+    return locations
+
+
 def list_marks(store: LedgerStore) -> list[dict]:
     from .voucher_summary import voucher_lines_many
     result = []
@@ -103,7 +127,7 @@ def list_marks(store: LedgerStore) -> list[dict]:
     all_lines = voucher_lines_many(store, [mark["voucher_key"] for mark in marks])
     for mark in marks:
         lines = all_lines.get(mark["voucher_key"], [])
-        status = "未匹配" if not lines else ("内容变化" if voucher_signature(lines) != mark["signature"] else "正常")
+        status = mark_status(lines, mark)
         result.append({"key": mark["voucher_key"], "note": mark["note"], "status": status, "lines": lines})
     return result
 

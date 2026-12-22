@@ -33,9 +33,9 @@ DudLedger 的主要用途，就是让律师把这些表格导入后，像使用�
 DudLedger 通过 AI 分析表格结构，识别表类型、表头位置及各列含义，再由本地程序校验并写入 **SQLite 数据库**，形成可反复打开、查询的本地账套。
 
 ```text
-选择 Excel / CSV
+选择仅在本机处理或用 DeepSeek 识别，再选择 Excel / CSV
        ↓
-AI 读取前 20 行，分析表格结构
+在本机识别表头，或由 DeepSeek 分析前 20 行
        ↓
 本机整表预检，展示识别结果和提醒
        ↓
@@ -49,7 +49,7 @@ AI 读取前 20 行，分析表格结构
 - 支持一次选择多个文件和工作表；全部勾选表通过预检后，再点击“确认导入”。存在未解决的关键问题时，会暂停并提示处理。
 - 成功导入的表头结构会保存为本地模板，方便以后导入相同格式的账簿。
 
-**前 20 行可能包含真实账目、公司名称和交易摘要。** 默认自动使用 AI 辅助识别，需要配置 DeepSeek API Key，样本会发送至对应模型服务；也可以从“手动设置…”切换为本地／手动识别。
+**前 20 行可能包含真实账目、公司名称和交易摘要。** 选择“用 DeepSeek 识别”且已配置密钥时，选完文件会自动发送样本。仅本地导入请在选文件前点击“仅在本机处理”。首次使用可在导入页粘贴 DeepSeek API Key，点击“保存并识别”。在“更多”中可选择“仅用本地规则识别”或“手动设置当前表…”。切换模式无法撤回已发送的样本。
 
 ### 3. 识别不了的表格，交给自己的 AI Agent
 
@@ -78,17 +78,17 @@ AI 读取前 20 行，分析表格结构
 | 问题工作台      | 按尽调问题归集凭证，记录问题描述和核查笔记；同张凭证可关联多个问题。                 |
 | AI 凭证初步抽查 | 通过判断模型，按预设或自定义问题筛选值得进一步核查的凭证线索。                       |
 
-AI 凭证抽查是独立的可选功能，与导入时的表头识别分开使用。目前支持[阿里百炼决策模型](https://help.aliyun.com/zh/model-studio/decision-model-preview#%E5%8D%8E%E5%8C%972-%E5%8C%97%E4%BA%AC-h4)、[TypeSafe Jev 决策模型](https://typesafe.ai/)和 DeepSeek Flash。默认按“百炼（已确认免费可用）→ Jev → DeepSeek Flash”顺序调用；在“设置 → AI 服务 → 凭证抽查优先模型”也可选择“Jev 优先”，顺序为“Jev → 百炼 → DeepSeek Flash”。未配置、额度不足或接口不可用时顺延；未确认百炼免费可用时跳过百炼。
+AI 凭证抽查是独立的可选功能，与导入时的表头识别分开使用。抽查优先使用 [TypeSafe Jev](https://typesafe.ai/)，未配置、额度不足或接口不可用时尝试 DeepSeek Flash。点击“预览发送内容”可先核对发送范围，点击“开始 AI 专项抽查”会直接运行。
 
 抽查内置 14 个科目、62 个审查问题：其他应收款、其他应付款、实收资本、资本公积、营业外支出、财务费用，以及预收账款、合同负债、应收票据、其他业务收入、其他业务成本、营业外收入、投资收益、资产处置损益。可勾选科目并修改提示词，按专项问题判断是否命中，并展示核查建议。银行存款、存货、应收账款、应付账款暂不内置。**结果用于帮助律师初步筛选问题凭证，最终判断仍需结合合同、流水、原始单据等材料。**
 
 ## 三、下载与说明书
 
-- **便携版**　[下载 macOS（Apple 芯片）和 Windows（x64）试用包](https://github.com/Mars-AI-lawyer/DudLedger/releases/tag/v0.3.0b1)。
+- **便携版**　[下载 macOS（Apple 芯片）和 Windows（x64）试用包](https://github.com/Mars-AI-lawyer/DudLedger/releases/tag/v0.3.0b2)。
 - **源码**　[下载源码 ZIP](https://github.com/Mars-AI-lawyer/DudLedger/archive/refs/heads/main.zip)。
-- **说明书**　[在线查看图文使用说明书](https://dudledger-manual.marshanzhen2026.chatgpt.site/)。
+- **说明书**　[在线查看图文使用说明书](https://dudledger-manual.marshanzhen2026.chatgpt.site/) · [下载离线说明书](https://github.com/Mars-AI-lawyer/DudLedger/releases/download/v0.3.0b2/DudLedger-Manual.html)。
 
-**便携版测试情况**　Mac 版已完成真实用户全流程测试。Windows 版使用 GitHub Actions 打包，尚未经过真实用户测试。
+**便携包内容**　两个版本均附离线说明书和四份模拟 Excel。Windows x64 包另附可直接打开的模拟序时账账套。
 
 ## 四、技术说明
 
@@ -103,7 +103,7 @@ DudLedger 采用 Python 开发，是使用本地 SQLite 账套的桌面工具。
 | 表格读取    | `openpyxl` 读取 `.xlsx` / `.xlsm`，`xlrd` 读取 `.xls`，CSV 由本地程序解析。    |
 | AI 导入     | DeepSeek Flash 分析有限样本；本地规则、预检和模板配合完成导入。                |
 | Agent 协作  | 随软件提供导入技能和本地命令入口，供 Agent 分析、校验并创建新账套。            |
-| AI 凭证抽查 | 独立适配百炼决策模型、TypeSafe Jev 与 DeepSeek Flash，按审查问题返回判断结果。 |
+| AI 凭证抽查 | 支持 TypeSafe Jev 与 DeepSeek Flash，按审查问题返回判断结果。 |
 | 密钥保存    | 优先使用系统安全凭据库；不可用时，仅在本次运行的内存中保留。                   |
 
 原始 Excel / CSV 文件不会因导入而被修改；账套保留来源、原行号和原行内容，方便追溯。金额以整数分存储，计算使用十进制处理。

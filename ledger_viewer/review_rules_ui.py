@@ -86,7 +86,7 @@ class ReviewRulesDialog(tk.Toplevel):
         self.topic_label = tk.StringVar()
         self.account_label = tk.StringVar()
         ttk.Label(content, textvariable=self.account_label, style='Hint.TLabel').pack(anchor='w')
-        ttk.Label(content, text='百炼、Jev、DeepSeek 共用此提示词；命中及排除条件都写在这里。',
+        ttk.Label(content, text='Jev 和 DeepSeek 共用此提示词；命中及排除条件都写在这里。',
                   style='Hint.TLabel', wraplength=450).pack(anchor='w', pady=(4, 0))
         ttk.Label(content, text='条目名称 · 用简短文字描述要查的问题').pack(anchor='w', pady=(8, 4))
         self.label_entry = ttk.Entry(content, textvariable=self.topic_label)
@@ -103,7 +103,7 @@ class ReviewRulesDialog(tk.Toplevel):
         self.common_editor.pack(fill='both', expand=True, pady=6)
         ttk.Label(common, text='信息含糊时由系统自动标记人工复核，无需另设提示词。',
                   style='Hint.TLabel', wraplength=450).pack(anchor='w', pady=(6, 0))
-        ttk.Label(common, text='以上提示词由百炼、Jev、DeepSeek 共用。Jev 固定使用 1.14。',
+        ttk.Label(common, text='以上提示词由Jev 和 DeepSeek 共用。Jev 固定使用 1.14。',
                   style='Hint.TLabel', wraplength=450).pack(anchor='w', pady=6)
         self._load_common()
         self._rebuild(self.rules['topics'][0]['id'])

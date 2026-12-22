@@ -99,10 +99,14 @@ class AccountNavigationTest(unittest.TestCase):
             self.root.set_font_size(size, persist=False)
             self.root.update()
             self.assertTrue(self.nav.winfo_ismapped())
-            pending = [self.app.detail_table]
+            self.assertGreaterEqual(self.app.detail_view.column('date', 'width'),
+                                    self.root.font_body.measure('2026-08-28') + 12)
+            self.assertLessEqual(self.app.detail_total, 500)
+            self.assertFalse(self.app.detail_paging.winfo_ismapped())
+            pending = [self.app.detail_table, self.app.detail_actions]
             while pending:
                 widget = pending.pop()
-                if widget is self.app.detail_tools.panel:
+                if widget in (self.app.detail_tools.panel, self.app.detail_paging):
                     continue
                 pending.extend(widget.winfo_children())
                 if widget.winfo_class() == 'TButton':

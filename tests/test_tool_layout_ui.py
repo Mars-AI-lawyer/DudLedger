@@ -43,19 +43,44 @@ class ToolLayoutUITest(unittest.TestCase):
             self.assertGreaterEqual(view.column(key, 'width'), readable_minimum(key, view.column(key, 'minwidth')))
         self.assertLessEqual(view.xview()[0], view.xview()[1])
 
+    def test_reconciliation_footer_stays_visible_when_mapping_toggles(self):
+        from ledger_viewer.ui import ReconciliationDialog
+        dialog = ReconciliationDialog(self.app)
+        for size in ('940x720', '760x580'):
+            dialog.geometry(size)
+            for expanded in (True, False, True):
+                self.root.update()
+                if bool(dialog.mapping_editor.winfo_manager()) != expanded:
+                    dialog.mapping_toggle.invoke()
+                    self.root.update()
+                self.assertTrue(dialog.mapping_footer.winfo_ismapped())
+                self.assertLessEqual(dialog.mapping_footer.winfo_y() + dialog.mapping_footer.winfo_height(),
+                                     dialog.mapping_footer.master.winfo_height())
+                self.assertEqual(bool(dialog.mapping_view.winfo_ismapped()), expanded)
+                if expanded:
+                    self.assertGreater(dialog.account_list.winfo_height(), 30)
+                    self.assertGreater(dialog.mapping_view.winfo_height(), 30)
+        dialog.destroy()
+
     def test_issue_panel_fits_columns_and_restores_original_widths_when_closed(self):
         view = self.app.detail_view
         original = {key: view.column(key, 'width') for key in self.app.table_fit.columns(view)}
         size = view.winfo_width(), view.winfo_height()
+        bars = (self.app.detail_controls, self.app.detail_bottom)
+        original_height = sum(bar.winfo_height() for bar in bars)
         self.app.workbench.show()
         self.root.update()
         self.assertFalse(self.app.workbench.detached)
         self.assertEqual(self.app.workbench.winfo_manager(), 'grid')
-        self.assertEqual(view.winfo_height(), size[1])
+        # Only the extra toolbar row and footer wrapping may reduce table height.
+        extra = sum(bar.winfo_height() for bar in bars) - original_height
+        self.assertLessEqual(extra, self.app.detail_actions.winfo_height() + 16)
+        self.assertEqual(view.winfo_height(), size[1] - extra)
         self.assertLess(view.winfo_width(), size[0])
         self.assert_fitted(view)
         self.app.workbench.hide()
         self.root.update()
+        self.assertEqual((view.winfo_width(), view.winfo_height()), size)
         self.assertEqual({key: view.column(key, 'width') for key in original}, original)
         self.app.workbench.show_calculator()
         self.root.update()
@@ -151,7 +176,7 @@ class ToolLayoutUITest(unittest.TestCase):
         self.assertTrue(view.set(view.get_children()[0], 'source'))
 
     def test_storage_help_is_folded_and_sampling_uses_tick_indicator(self):
-        with patch('ledger_viewer.ui.get_api_key', return_value=''), patch('ledger_viewer.ui.deepseek_get_api_key', return_value=''), patch('ledger_viewer.ui.bailian_get_api_key', return_value=''):
+        with patch('ledger_viewer.ui.get_api_key', return_value=''), patch('ledger_viewer.ui.deepseek_get_api_key', return_value=''):
             dialog = SettingsDialog(self.app)
         self.assertFalse(dialog.storage_help.winfo_manager())
         dialog.storage_toggle.invoke()

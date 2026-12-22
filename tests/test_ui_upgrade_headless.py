@@ -1,15 +1,19 @@
 """Headless regression checks for the UI/UX implementation, without Tk windows."""
 import tempfile
+from contextlib import ExitStack
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, MagicMock, patch
 
 from ledger_viewer.importer import classify_sheet
 from ledger_viewer.store import LedgerStore
 from ledger_viewer.table_tools import TableTools
 from ledger_viewer.ui import App, RelatedPartiesDialog, RelatedPartiesPanel, SettingsDialog, visible_columns
 from ledger_viewer.voucher_selection import VoucherSelection
+from ledger_viewer.voucher_notes import list_marks, source_locations, save_mark
+from ledger_viewer.workbench import RightWorkbench, NoteHub
+from ledger_viewer.shortcuts import normalize_shortcut
 
 
 class Variable:
@@ -71,6 +75,55 @@ class LedgerSearchAndNavigationTest(unittest.TestCase):
         self.store.close()
         self.temp.cleanup()
 
+    def test_voucher_header_and_quick_mark_use_real_store(self):
+        app = Mock(store=self.store, voucher_windows=set())
+        app.note_hub = NoteHub(app)
+        app._detail_query_filters.return_value = {}
+        stack = self.enterContext(ExitStack())
+        def stub(name, **options):
+            return stack.enter_context(patch('ledger_viewer.ui.' + name, **options))
+        for name in ('ttk.Frame', 'ttk.Menubutton', 'tk.Menu', 'TableTools', 'center_window'):
+            stub(name)
+        labels, buttons = stub('ttk.Label'), stub('ttk.Button')
+        stub('tk.StringVar', side_effect=Variable)
+        dialog = stub('tk.Toplevel').return_value
+        dialog.winfo_reqheight.return_value = 300
+        stack.enter_context(patch('ledger_viewer.workbench.Draft.watch'))
+        editor = stub('tk.Text', new_callable=MagicMock).return_value
+        editor.get.return_value = ''
+        editor.insert.side_effect = lambda _, value: setattr(editor.get, 'return_value', value)
+        editor.delete.side_effect = lambda *_: setattr(editor.get, 'return_value', '')
+        stub('tree').return_value.get_children.return_value = ()
+        entry = self.store.entries()[0]['id']
+        App.open_voucher(app, entry_id=entry)
+        status = next(c.kwargs['textvariable'] for c in labels.call_args_list if 'textvariable' in c.kwargs)
+        toggle = next(c.kwargs['command'] for c in buttons.call_args_list if 'text' not in c.kwargs)
+        self.assertEqual(status.get(), '未关注')
+        toggle()
+        self.assertEqual(status.get(), '已关注')
+        self.assertEqual(list_marks(self.store)[0]['status'], '正常')
+        toggle()
+        self.assertFalse(list_marks(self.store))
+        self.assertEqual(status.get(), '未关注')
+        key = save_mark(self.store, entry, '保留备注')
+        with self.store.db:
+            self.store.db.execute("UPDATE voucher_marks SET signature='old' WHERE voucher_key=?", (key,))
+        app.note_hub.broadcast(key)
+        self.assertIn('待复核', status.get())
+        with patch('ledger_viewer.ui.messagebox.askyesno', return_value=False):
+            toggle()
+        self.assertEqual(list_marks(self.store)[0]['note'], '保留备注')
+        app.workbench.flush.return_value = True
+        app.mark_selection.action_keys.return_value = [key]
+        with patch('ledger_viewer.ui.messagebox.askyesno', return_value=True):
+            App.confirm_selected_mark(app)
+        self.assertEqual(status.get(), '已关注')
+
+    def test_source_ranges_preserve_gaps_and_sheet_boundaries(self):
+        lines = [dict(original_path='/file.csv', sheet=sheet, row_no=row)
+                 for sheet, row in [('A', 5), ('A', 2), ('A', 3), ('A', 5), ('B', 4)]]
+        self.assertEqual(source_locations(lines), ['/file.csv / A · 第 2–3、5 行', '/file.csv / B · 第 4 行'])
+
     def test_general_search_covers_all_six_fields(self):
         for term, expected in [('项目B', 2), ('乙公司', 2), ('88', 2), ('6001', 1), ('主营业务收入', 1), ('服务费', 2)]:
             with self.subTest(term=term):
@@ -113,6 +166,86 @@ class LedgerSearchAndNavigationTest(unittest.TestCase):
 
 
 class SelectionAndSettingsTest(unittest.TestCase):
+    def test_import_mode_precedes_file_selection(self):
+        app = Mock(import_busy=False)
+        app.review_panel.preparing = False
+        stack = self.enterContext(ExitStack())
+        for name in ('tk.Toplevel', 'ttk.Frame', 'ttk.Label', 'center_window'):
+            stack.enter_context(patch('ledger_viewer.ui.' + name))
+        buttons = stack.enter_context(patch('ledger_viewer.ui.ttk.Button'))
+        for label, local in [('仅在本机处理', True), ('用 DeepSeek 识别', False)]:
+            App.import_file(app)
+            app._select_import_files.assert_not_called()
+            actions = {c.kwargs['text']: c.kwargs['command'] for c in buttons.call_args_list}
+            actions[label]()
+            app._select_import_files.assert_called_once_with(local)
+            app._select_import_files.reset_mock()
+
+    def test_toolbar_stacks_only_when_required(self):
+        app = Mock()
+        app.detail_scope.cget.return_value = '200'
+        app.detail_scope_wrap.winfo_reqwidth.return_value = 260
+        app.detail_search_wrap.winfo_reqwidth.return_value = 235
+        app.detail_actions.winfo_reqwidth.return_value = 360
+        app._flow_bar = App._flow_bar
+        for width, row in ((421, 2), (568, 1), (1100, 0)):
+            app.detail_controls.winfo_width.return_value = width
+            App._resize_detail_controls(app)
+            call = app.detail_actions.grid_configure if row == 2 else app.detail_actions.grid
+            self.assertEqual(call.call_args.kwargs['row'], row)
+
+    def test_find_in_report_cycles_visible_rows_without_selecting(self):
+        app = Mock()
+        app._find_bar = None
+        view = Mock()
+        view.get_children.return_value = ('one', 'two', 'three')
+        view.cget.return_value = ('item',)
+        view.set.side_effect = lambda row, col: '银行存款' if row != 'two' else '应付账款'
+        view.item.return_value = ('original',)
+        stack = self.enterContext(ExitStack())
+        for name in ('Frame', 'Label', 'Button'):
+            stack.enter_context(patch('ledger_viewer.ui.ttk.' + name))
+        entry = stack.enter_context(patch('ledger_viewer.ui.ttk.Entry')).return_value
+        entry.get.return_value = '银行'
+        App._find_in_table(app, view, '查找报表')
+        find = entry.bind.call_args_list[0].args[1]
+        for row in ('one', 'three', 'one'):
+            find()
+            view.see.assert_called_with(row)
+        view.selection_set.assert_not_called()
+
+    def test_join_switches_between_current_issue_and_picker(self):
+        panel = SimpleNamespace(issues_visible=True, view_mode='detail', issue_id=1,
+            issue_rows={1: {'title': '资金占用'}, 2: {'title': '股东出资'}},
+            join_caption=Variable(), add_to_issue=Mock(), choose_issue=Mock())
+        RightWorkbench._sync_join_target(panel)
+        self.assertEqual(panel.join_caption.get(), '加入「资金占用」')
+        RightWorkbench.join_selected(panel, ('v1',))
+        panel.add_to_issue.assert_called_once_with(1, ('v1',))
+        panel.issue_id = 2
+        RightWorkbench._sync_join_target(panel)
+        self.assertIn('股东出资', panel.join_caption.get())
+        panel.view_mode = 'directory'
+        RightWorkbench._sync_join_target(panel)
+        RightWorkbench.join_selected(panel, ('v2',))
+        panel.choose_issue.assert_called_once_with(('v2',))
+        self.assertEqual(panel.join_caption.get(), '加入问题…')
+
+    def test_search_shortcuts_are_reserved_and_stay_on_page(self):
+        for shortcut in ('Cmd+F', 'Ctrl+F'):
+            with self.assertRaises(ValueError):
+                normalize_shortcut(shortcut)
+        app = Mock()
+        app.report_views = {'balance_sheet': Mock()}
+        app.report_kind.get.return_value = 'balance_sheet'
+        app.current_page.return_value = 'reports'
+        App._focus_context_search(app)
+        app.select_page.assert_not_called()
+        app._find_in_table.assert_called_once_with(app.report_views['balance_sheet'], '查找报表')
+        app.current_page.return_value = 'marks'
+        App._focus_context_search(app)
+        app.mark_entry.focus_set.assert_called_once()
+
     def test_checked_and_cell_ranges_have_distinct_persistent_copy(self):
         selection = VoucherSelection.__new__(VoucherSelection)
         selection.checked = {'a', 'b', 'c'}
