@@ -106,7 +106,8 @@ class ShortcutTest(unittest.TestCase):
                        {'mark': 'F', 'join': 'Shift+G'}):
             with self.assertRaises(ValueError):
                 validate_shortcuts(values)
-        self.assertEqual(configured_shortcuts({'voucher_shortcuts': None}), {'mark': 'Shift+F', 'join': 'Shift+G'})
+        self.assertEqual(configured_shortcuts({'voucher_shortcuts': None}),
+                         {'mark': 'Shift+F', 'join': 'Shift+G', 'prev': 'Shift+P', 'next': 'Shift+N'})
         self.assertEqual(event_shortcut(SimpleNamespace(keysym='f', state=9), True), 'Shift+Cmd+F')
         self.assertEqual(event_shortcut(SimpleNamespace(keysym='g', state=16), True), 'Alt+G')
         self.assertEqual(event_shortcut(SimpleNamespace(keysym='g', state=8), False), 'Alt+G')

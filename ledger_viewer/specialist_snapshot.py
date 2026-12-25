@@ -11,37 +11,85 @@ from .specialist_rules import account_for, account_prefixes, load_rules, selecte
 from .voucher_notes import voucher_key
 
 
+def with_question(rules, question):
+    # Stored in this batch only. Never turn a case-specific question into a template.
+    return {**rules, 'topics': [dict(id='one_time', account='本次提问', category='本次提问',
+        label=question[:40], question=question, advice='对照凭证原文和原始付款材料核实。')]}
+
+
+def route_allowed(store, route):
+    policy = store.setting('send_policy')
+    return route in ('auto', 'jev', 'deepseek') and policy != 'local' and (
+        policy not in ('jev', 'deepseek') or policy == route)
+
+
 def prepare_batch(store, scope, *, cancelled=None, progress=None):
     from .jev_review import digest, encode, fingerprint, send_fields
     version, rules = load_rules(store)
     accounts = selected_accounts(scope.get('review_accounts'), rules)
     available = review_accounts(rules)
     prefixes = account_prefixes(store, rules)
-    filters = {k: v for k, v in scope.items() if k in ('account', 'search', 'fiscal_year', 'period', 'include_descendants', 'source_ids')}
-    keys, relevant_parties = set(), set()
-    for index, row in enumerate(iter_entries(store, **filters)):
-        if cancelled is not None and index % 250 == 0:
-            cooperate(cancelled)
-        if account_for(row, prefixes, available) in accounts:
+    filters = {k: v for k, v in scope.items() if k in (
+        'account', 'search', 'fiscal_year', 'period', 'include_descendants', 'source_ids',
+        'period_from', 'period_to', 'conditions', 'by_voucher', 'selected_keys')}
+    if store.setting('legacy_index') == '1':
+        raise ValueError('旧账套需先在账套菜单中核对并更新索引。未发送任何内容。')
+    restricted = bool(filters) or bool(scope.get('restricted'))
+    include_history = bool(scope.get('include_history', not restricted))
+    include_parties = bool(scope.get('include_parties', not restricted))
+    question = scope.get('question', '').strip()
+    if len(question) > 2000:
+        raise ValueError('本次提问请控制在 2,000 字以内')
+    if question:
+        rules = with_question(rules, question)
+    # Match the search before testing the *whole* voucher against the rules.
+    # Do not throw away a hit on the bank line of a receivables voucher.
+    keys = set()
+    if restricted:
+        for index, row in enumerate(iter_entries(store, **filters)):
+            if cancelled is not None and index % 250 == 0:
+                cooperate(cancelled)
             keys.add(voucher_key(row))
-            if row['counterparty']:
-                relevant_parties.add(row['counterparty'].strip())
-    if not keys:
-        raise ValueError('选定范围没有待审查科目的凭证，请检查科目选择、名称或编码设置')
-    parties = review_party_context(store.related_parties())
-    # One local pass provides complete vouchers and exact-counterparty history.
-    groups, history_index = {}, {}
+        if not keys:
+            raise ValueError('当前范围没有凭证，请返回查账页调整筛选或勾选。')
+    relevant_parties, hits, pending = set(), set(), set()
     for index, row in enumerate(iter_entries(store)):
         if cancelled is not None and index % 250 == 0:
             cooperate(cancelled)
         key = voucher_key(row)
-        if key in keys:
+        if restricted and key not in keys:
+            continue
+        if row['voucher_pending']:
+            pending.add(key)
+            continue
+        if question or account_for(row, prefixes, available) in accounts:
+            hits.add(key)
+            if include_history and row['counterparty']:
+                relevant_parties.add(row['counterparty'].strip())
+    if not hits:
+        raise ValueError('没有可抽查的凭证。请先核对同号凭证。' if pending else
+                         '选定范围没有待审查科目。可填写本次问题，或调整科目设置。')
+    parties = review_party_context(store.related_parties() if include_parties else [])
+    groups, history_index = {}, {}
+    for index, row in enumerate(iter_entries(store)):
+        if cancelled is not None and index % 250 == 0:
+            cooperate(cancelled)
+        if row['voucher_pending']:
+            continue
+        key = voucher_key(row)
+        if key in hits:
             groups.setdefault(key, []).append(row)
         party = (row['counterparty'] or '').strip()
         if party in relevant_parties:
             history_index.setdefault(party, []).append(row)
+    route = scope.get('route', 'auto')
+    if not route_allowed(store, route):
+        raise ValueError('本账套未允许所选 AI 服务，请到设置中核对。')
     saved_scope = {**filters, 'review_accounts': accounts, 'profile': rules['profile'],
-                   'preferred_provider': 'jev',
+                   'preferred_provider': 'jev', 'route': route, 'question': question,
+                   'include_history': include_history, 'include_parties': include_parties,
+                   'uncovered': len(keys - hits - pending), 'conflicts': len(pending),
+                   'origin': scope.get('origin', '当前筛选' if restricted else '全账专项科目'),
                    'data_revision': store.setting('data_revision', '0'),
                    'party_context_version': 1,
                    'party_hash': digest(parties)}
@@ -53,6 +101,8 @@ def prepare_batch(store, scope, *, cancelled=None, progress=None):
             if cancelled is not None:
                 check_cancelled(cancelled)
             active = [name for name in accounts if any(account_for(row, prefixes, available) == name for row in rows)]
+            if question:
+                active = ['本次提问']
             feature = {'decision_mode': 'prompt', 'facts': [], 'rule_categories': []}
             feature['review_accounts'] = active
             feature['check_ids'] = [t['id'] for t in rules['topics'] if t['account'] in active]
@@ -107,13 +157,13 @@ def snapshot_current(store, info, *, check_entries=True):
     scope = json.loads(info['scope_json'])
     if scope['data_revision'] != store.setting('data_revision', '0'):
         return False
-    parties = (review_party_context(store.related_parties()) if scope.get('party_context_version') == 1
+    parties = (review_party_context(store.related_parties() if scope.get("include_parties", True) else []) if scope.get('party_context_version') == 1
                else role_grouped_names(store.related_parties()))
     if scope['party_hash'] != digest(parties):
         return False
     if not check_entries:
         return True
-    rows = store.db.execute('''SELECT e.*,a.code,a.name,s.sha256,s.original_path,s.sheet FROM jev_results r
+    rows = store.db.execute('''SELECT e.*,a.code,COALESCE(NULLIF(e.entry_name,''),a.name) AS name,s.sha256,s.original_path,s.sheet FROM jev_results r
         JOIN entries e ON e.id=r.entry_id JOIN accounts a ON a.key=e.account_key
         JOIN sources s ON s.id=e.source_id WHERE r.batch_id=? ORDER BY r.id''', (info['id'],)).fetchall()
     hashes = [fingerprint(row, send_fields(row)) for row in rows]

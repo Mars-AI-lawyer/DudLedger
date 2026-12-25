@@ -155,6 +155,14 @@ def date_text(value: object) -> str:
     raw = str(value).strip()
     if not raw:
         return ""
+    # Ledger dates are local calendar dates. Never convert a UTC midnight
+    # to the host's timezone (which can even change the fiscal month).
+    if re.fullmatch(r"\d{4}[-/.]\d{1,2}[-/.]\d{1,2}[ T]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?", raw):
+        try:
+            day, clock = re.split("[ T]", raw)
+            return dt.datetime.fromisoformat(date_text(day) + "T" + clock).date().isoformat()
+        except ValueError:
+            pass
     for fmt in ("%Y-%m-%d", "%Y/%m/%d", "%Y.%m.%d", "%Y%m%d", "%Y年%m月%d日"):
         try:
             return dt.datetime.strptime(raw, fmt).strftime("%Y-%m-%d")
@@ -192,7 +200,13 @@ def period_text(value: object) -> str:
 
 def period_from_date(date: str) -> tuple[str, str]:
     match = re.fullmatch(r"(\d{4})-(\d{2})-\d{2}", date)
-    return (match.group(1), str(int(match.group(2)))) if match else ("", "")
+    if match:
+        try:
+            dt.date.fromisoformat(date)
+            return match.group(1), str(int(match.group(2)))
+        except ValueError:
+            pass
+    return "", ""
 
 
 def text_value(value: object) -> str:
@@ -266,12 +280,14 @@ def detect_csv(path: Path) -> tuple[str, str]:
     return result
 
 
-def sheet_names(path: Path) -> list[str]:
+def sheet_names(path: Path, *, hidden=None) -> list[str]:
     if path.suffix.lower() == ".csv":
         return ["CSV"]
     if path.suffix.lower() == ".xls":
         book = xlrd.open_workbook(str(path), on_demand=True)
         try:
+            if hidden is not None:
+                hidden.update(name for name, flag in zip(book.sheet_names(), book._sheet_visibility) if flag)
             return book.sheet_names()
         finally:
             book.release_resources()
@@ -279,6 +295,8 @@ def sheet_names(path: Path) -> list[str]:
         raise ValueError("只支持 .xlsx、.xlsm、.xls、.csv")
     book = load_workbook(path, read_only=True, data_only=True)
     try:
+        if hidden is not None:
+            hidden.update(sheet.title for sheet in book.worksheets if sheet.sheet_state != "visible")
         return list(book.sheetnames)
     finally:
         book.close()
@@ -838,7 +856,7 @@ def classify_rows(spec: ImportSpec, formulas: dict[tuple[int, int], str] | None 
                     continue
                 raw_date = text_value(values.get("date")) if "date" in spec.mapping else ""
                 explicit_date = date_text(values.get("date")) if "date" in spec.mapping else ""
-                if raw_date and explicit_date == raw_date and not DATE_NORMALIZED.fullmatch(explicit_date):
+                if raw_date and not period_from_date(explicit_date)[0]:
                     warnings.append(f"日期无法识别（{raw_date!r}），已按原文保留；请核对期间归属")
                 explicit_year = year_text(mapped(row, "fiscal_year", row_no)) if "fiscal_year" in spec.mapping else ""
                 explicit_period = period_text(mapped(row, "period", row_no)) if "period" in spec.mapping else ""
@@ -849,8 +867,12 @@ def classify_rows(spec: ImportSpec, formulas: dict[tuple[int, int], str] | None 
                     raise _Pending(f"期间列（{explicit_period} 月）与日期（{explicit_date}，推算 {derived_period} 月）不一致")
                 if explicit_year and derived_year and explicit_year != derived_year:
                     raise _Pending(f"年度列（{explicit_year}）与日期（{explicit_date}，推算 {derived_year}）不一致")
-                year = explicit_year or derived_year or last_voucher["fiscal_year"]
-                period = explicit_period or derived_period or last_voucher["period"]
+                inherit = not explicit_date and (not explicit_no or explicit_no == last_voucher["voucher_no"]) and (
+                    not explicit_type or explicit_type == last_voucher["voucher_type"])
+                year = explicit_year or derived_year or (last_voucher["fiscal_year"] if inherit else "")
+                period = explicit_period or derived_period or (last_voucher["period"] if inherit and year == last_voucher["fiscal_year"] else "")
+                if not explicit_date and not inherit and not (year and period):
+                    warnings.append("新凭证缺少日期或期间，未沿用上一张凭证的日期")
                 same_period = not (year and last_voucher["fiscal_year"] and year != last_voucher["fiscal_year"]) and not (period and last_voucher["period"] and period != last_voucher["period"])
                 continuation = not explicit_date and not explicit_type and not explicit_no and same_period
                 if continuation:

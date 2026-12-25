@@ -449,6 +449,7 @@ class TableTools:
         return False
 
     def _click(self, event):
+        self._link_press = None
         self._stop_scroll()
         if self.view.identify_region(*self._coordinates(event)) == "separator":
             self.dragging = False
@@ -458,12 +459,19 @@ class TableTools:
         additive = bool(state & 4 or (self.view.tk.call("tk", "windowingsystem") == "aqua" and state & 8))
         self.dragging = self._hit(event, extend=bool(state & 1), additive=additive)
         if self.dragging:
+            if getattr(self, 'link_action', None) and not additive and not state & 1:
+                self._link_press = (self.active, self._coordinates(event))
             self.view.selection_set(self.active[0])
             self.view.focus(self.active[0])
             self.view.focus_set()
             return "break"
 
     def _drag(self, event):
+        if getattr(self, '_link_press', None):
+            x,y = self._coordinates(event)
+            left,top = self._link_press[1]
+            if abs(x-left) > 4 or abs(y-top) > 4:
+                self._link_press = None
         if not self.dragging:
             # Preserve Treeview's native heading-separator drag/resize handler.
             return None
@@ -508,6 +516,11 @@ class TableTools:
         self.dragging = False
         self._stop_scroll()
         self._update_summary()
+        press = getattr(self, '_link_press', None)
+        self._link_press = None
+        if was_dragging and press and self.active == press[0] and self._locate(*self.drag_point) == press[0]:
+            if all(abs(a-b) <= 4 for a,b in zip(self.drag_point, press[1])):
+                self.link_action(*press[0])
         return "break" if was_dragging else None
 
     def _context(self, event):

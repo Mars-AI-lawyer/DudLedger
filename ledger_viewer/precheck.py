@@ -100,6 +100,8 @@ class PrecheckResult:
     issues: list[PrecheckIssue]
     pending_rows: list[int] = field(default_factory=list)
     excluded_samples: list[RowDecision] = field(default_factory=list)
+    examples: list[str] = field(default_factory=list)
+    numbers: dict = field(default_factory=dict)
 
     @property
     def blocked(self) -> bool:
@@ -170,6 +172,7 @@ def precheck(spec: ImportSpec, *, cancelled=None, progress=None) -> PrecheckResu
     issues: list[PrecheckIssue] = []
     pending_rows: list[int] = []
     samples: list[RowDecision] = []
+    examples, numbers = [], {}
     header_labels = _header_labels(spec)
 
     debit_total = credit_total = 0
@@ -181,6 +184,19 @@ def precheck(spec: ImportSpec, *, cancelled=None, progress=None) -> PrecheckResu
             progress(stats.rows_seen)
         if decision.disposition == DISPOSITION_IMPORT:
             stats.imported_rows += 1
+            data = decision.data or {}
+            if len(examples) < 3:
+                from .importer import format_money
+                cells = [str(data.get(k) or '')[:42] for k in ('date','voucher_type','voucher_no','account_code','account_name','summary','left_item','right_item')]
+                labels = {'debit_cents': '借', 'credit_cents': '贷', 'period_debit_cents': '本期借',
+                          'period_credit_cents': '本期贷', 'left_amount_1_cents': '金额'}
+                cells.extend(label + ' ' + format_money(data[k], True) for k, label in labels.items() if data.get(k))
+                examples.append(f"第 {decision.row_no} 行    " + "  ".join(filter(None, cells)))
+            if data.get('voucher_no') and data.get('period') and data.get('fiscal_year'):
+                key = tuple(data[k] for k in ('fiscal_year','period','voucher_type','voucher_no'))
+                item = numbers.setdefault(key, [data['date'], decision.row_no, 0, False])
+                item[2] += data['debit_cents'] - data['credit_cents']
+                item[3] |= item[0] != data['date']
             stats.first_row = stats.first_row or decision.row_no
             stats.last_row = decision.row_no
             if spec.kind == "entry" and decision.data:
@@ -227,7 +243,7 @@ def precheck(spec: ImportSpec, *, cancelled=None, progress=None) -> PrecheckResu
         check_cancelled(cancelled)
     if stats.imported_rows == 0 and stats.pending_rows == 0:
         issues.append(PrecheckIssue(SEVERITY_CRITICAL, "没有识别到任何可导入的数据行，请检查表头和列映射", action="返回调整表头行或列设置"))
-    return PrecheckResult(spec, fingerprint, stats, issues, pending_rows, samples)
+    return PrecheckResult(spec, fingerprint, stats, issues, pending_rows, samples, examples, numbers)
 
 
 def _header_labels(spec: ImportSpec) -> dict[int, str]:

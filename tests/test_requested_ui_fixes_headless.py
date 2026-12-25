@@ -70,6 +70,7 @@ class ImportDefaultsTest(unittest.TestCase):
         self.key = stack.enter_context(patch('ledger_viewer.ui.deepseek_get_api_key', return_value='fictional-key'))
         self.suggest = stack.enter_context(patch('ledger_viewer.ui.deepseek_suggest_mapping', side_effect=self.suggestion))
         self.confirm = stack.enter_context(patch('ledger_viewer.ui.messagebox.askyesno'))
+        self.consent = stack.enter_context(patch('ledger_viewer.ui.messagebox.askokcancel', return_value=True))
         self.dialog = BatchImportDialog(self.parent, [self.path])
 
     @staticmethod
@@ -77,18 +78,28 @@ class ImportDefaultsTest(unittest.TestCase):
         row = preview['rows'][0]
         return MappingSuggestion('entry', row['row'], guess_mapping(row['cells'], 'entry'), {}, (), 'fake-model')
 
-    def test_default_auto_review_is_ready_without_manual_mapping_or_early_write(self):
-        self.assertFalse(self.dialog.local_mode)
+    def test_default_local_review_is_ready_without_cloud_or_early_write(self):
+        self.assertTrue(self.dialog.local_mode)
         self.dialog._start_review()
-        self.suggest.assert_called_once()
+        self.suggest.assert_not_called()
+        self.consent.assert_not_called()
         self.assertTrue(self.dialog.reviews[0].ready)
         self.assertEqual(self.store.sources(), [])
         self.confirm.assert_not_called()
 
+    def test_cancel_send_reverts_to_local_preview(self):
+        self.consent.return_value = False
+        self.dialog._use_ai_mode()
+        self.consent.assert_called_once()
+        self.suggest.assert_not_called()
+        self.assertTrue(self.dialog.local_mode)
+        self.assertTrue(self.dialog.reviews[0].ready)
+        self.assertEqual(self.store.sources(), [])
+
     def test_key_entry_resumes_review_and_only_shows_confirm_on_success(self):
         self.key.return_value = ''
         dialog = self.dialog
-        dialog._start_review()
+        dialog._use_ai_mode()
         dialog.key_row.pack.assert_called_once()
         dialog.import_button.pack.assert_not_called()
         self.assertIn('DeepSeek API Key', dialog.ai_status.get())
@@ -116,7 +127,7 @@ class ImportDefaultsTest(unittest.TestCase):
         dialog.selected.add(1)
         good = self.suggestion({'rows': [{'row': 1, 'cells': self.path.read_text().splitlines()[0].split(',')}]}, '')
         self.suggest.side_effect = [good, ValueError('失败'), good]
-        dialog._start_review()
+        dialog._use_ai_mode()
         first = dialog.reviews[0]
         dialog.view.see.assert_called_with('1')
         dialog.import_button.pack.assert_not_called()
@@ -129,10 +140,10 @@ class ImportDefaultsTest(unittest.TestCase):
     def test_failed_sheet_is_selected_and_agent_is_primary_until_retry(self):
         dialog = self.dialog
         self.suggest.side_effect = ValueError('识别失败')
-        dialog._start_review()
+        dialog._use_ai_mode()
         dialog.view.see.assert_called_with('0')
         dialog.import_button.pack.assert_not_called()
-        dialog.agent_button.configure.assert_called_with(style='Accent.TButton')
+        dialog.agent_button.configure.assert_called_with(text='复制任务给 Agent', style='Accent.TButton')
         dialog.agent_button.pack.assert_called_once()
         self.assertIn('Agent', dialog.ai_status.get())
         with patch('ledger_viewer.ui.copy_agent_task') as copy:
@@ -153,11 +164,12 @@ class ImportDefaultsTest(unittest.TestCase):
         self.assertFalse(self.dialog.local_mode)
         self.suggest.assert_called_once()
         self.assertTrue(self.dialog.reviews[0].ready)
+        self.consent.assert_called_once()
         self.confirm.assert_not_called()
 
     def test_missing_key_shows_setup_or_manual_path_and_does_not_send(self):
         self.key.return_value = ''
-        self.dialog._start_review()
+        self.dialog._use_ai_mode()
         self.suggest.assert_not_called()
         self.assertIn('手动设置当前表…', [c.kwargs['label'] for c in self.dialog.menu.add_command.call_args_list])
         self.assertTrue(self.dialog._needs_key)
@@ -168,7 +180,7 @@ class ImportDefaultsTest(unittest.TestCase):
 
     def test_ai_failure_keeps_import_blocked_until_manual_correction(self):
         self.suggest.side_effect = ValueError('列识别失败')
-        self.dialog._start_review()
+        self.dialog._use_ai_mode()
         self.assertIn('列识别失败', self.dialog.review_errors[0])
         self.assertEqual(self.store.sources(), [])
         self.dialog._use_local_mode()

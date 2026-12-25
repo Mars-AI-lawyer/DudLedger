@@ -1,14 +1,17 @@
 # -*- mode: python ; coding: utf-8 -*-
 from pathlib import Path
+import platform
+from PyInstaller.utils.hooks import collect_data_files
 
 root = Path(SPECPATH).parent
 stage = root / 'build' / 'mac' / 'source'
 name = 'DudLedger'
+tkdnd_platform = "osx-arm64" if platform.machine() == "arm64" else "osx-x64"
 a = Analysis(
     [str(stage / 'run.py')],
     pathex=[str(stage)],
     binaries=[],
-    datas=[
+    datas=collect_data_files("tkinterdnd2", includes=[f"tkdnd/{tkdnd_platform}/**"]) + [
         (str(stage / 'ledger_viewer' / 'resources' / 'icon-beta.png'), 'ledger_viewer/resources'),
         (str(stage / 'ledger_viewer' / 'specialist_rules.json'), 'ledger_viewer'),
         (str(stage / 'ledger_viewer' / 'skills' / 'dudledger-import' / 'SKILL.md'),
@@ -34,7 +37,7 @@ app = BUNDLE(
     info_plist={
         'CFBundleDisplayName': name + ' Beta',
         'CFBundleShortVersionString': '0.3.0',
-        'CFBundleVersion': '0.3.0b2',
+        'CFBundleVersion': '0.3.0b3',
         'NSHighResolutionCapable': True,
         'LSMultipleInstancesProhibited': True,
     },

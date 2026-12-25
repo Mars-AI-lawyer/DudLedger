@@ -60,10 +60,13 @@ def main():
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(source / relative, target)
 
+    import tkinterdnd2
+    tkdnd = Path(tkinterdnd2.__file__).parent / 'tkdnd' / 'win-x64'
     command = [
         sys.executable, '-m', 'PyInstaller', '--noconfirm', '--clean', '--onedir',
         '--name', 'DudLedger', '--noupx', '--hide-console', 'hide-early',
         '--python-option', 'X utf8', '--hidden-import', 'keyring.backends.Windows',
+        '--add-data', f'{tkdnd}:tkinterdnd2/tkdnd/win-x64',
         '--icon', str(package / 'resources/icon-beta.png'),
         '--specpath', str(WORK), '--workpath', str(WORK / 'pyinstaller'),
         '--distpath', str(WORK / 'runtime'),

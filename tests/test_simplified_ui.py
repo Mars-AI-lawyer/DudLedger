@@ -68,12 +68,18 @@ class SimplifiedUITest(unittest.TestCase):
     def shown_codes(self):
         return [self.app.detail_view.set(item, 'code') for item in self.app.detail_view.get_children()]
 
-    def test_report_clicks_preserve_detail_filters_and_never_navigate(self):
+    def test_report_names_jump_and_return_restores_detail_filters(self):
         self.app.search.set('不存在')
         self.app.period_from.set('2026年7期')
         self.app.period_to.set('2026年8期')
-        for kind, field in (('balance_sheet', 'left_item'), ('balance_sheet', 'right_item'), ('income_statement', 'left_item')):
+        for kind, field, codes in (('balance_sheet', 'left_item', ['1002', '100201']),
+                                   ('balance_sheet', 'right_item', ['2202']),
+                                   ('income_statement', 'left_item', ['6001'])):
             self.click_report(kind, 2, field)
+            self.assertEqual(self.app.current_page(), 'entries')
+            self.assertEqual(self.shown_codes(), codes)
+            self.app.return_to_source()
+            self.root.update()
             self.assertEqual(self.app.current_page(), 'reports')
             self.assertEqual(self.app.search.get(), '不存在')
             self.assertEqual(self.app.period_from.get(), '2026年7期')
@@ -112,9 +118,9 @@ class SimplifiedUITest(unittest.TestCase):
         self.app.refresh_details()
         self.app.select_page('entries')
         self.app.sort_details('debit')
-        self.assertEqual(self.shown_codes(), ['1002', '100201'])
-        self.app.sort_details('debit')
         self.assertEqual(self.shown_codes(), ['100201', '1002'])
+        self.app.sort_details('debit')
+        self.assertEqual(self.shown_codes(), ['1002', '100201'])
         first = self.store.entries(account=['C:1002'], include_descendants=True, sort_by='debit', descending=True, limit=1)
         self.assertEqual(first[0]['debit_cents'], 10000)
         self.assertEqual(self.store.entries(account=[]), [])
@@ -123,12 +129,12 @@ class SimplifiedUITest(unittest.TestCase):
             self.app.export_csv()
         with target.open(encoding='utf-8-sig') as handle:
             exported = list(csv.DictReader(handle))
-        self.assertEqual([row['科目编码'] for row in exported], ['100201', '1002'])
+        self.assertEqual([row['科目编码'] for row in exported], ['1002', '100201'])
         self.app.search.set('采购')
         self.app.submit_detail_search()
         self.assertEqual(self.shown_codes(), [])
         self.app.clear_filter()
-        self.assertEqual(self.shown_codes(), ['100201', '1002'])
+        self.assertEqual(self.shown_codes(), ['1002', '100201'])
         self.app.geometry('820x600')
         self.root.update()
         for widget in self.app.detail_controls.winfo_children():
@@ -153,7 +159,8 @@ class SimplifiedUITest(unittest.TestCase):
         self.app.period_to.set('2024年2期')
         self.app.refresh_details()
         self.assertEqual(shown_dates(), ['2023-01-15', '2023-12-31', '2024-01-05', '2024-02-10'])
-        self.assertIn('2023年1期 至 2024年2期', self.app.detail_info.get())
+        self.assertIn('期间：2023年1期 至 2024年2期 ×',
+                      [widget.cget('text') for widget in self.app.detail_filter_bar.winfo_children()])
         # 起止填反时自动对调，结果一致。
         self.app.period_from.set('2024年2期')
         self.app.period_to.set('2023年1期')
@@ -179,7 +186,7 @@ class SimplifiedUITest(unittest.TestCase):
             exported = [row['日期'] for row in csv.DictReader(handle)]
         self.assertEqual(exported, ['2023-01-15', '2023-12-31', '2024-01-05', '2024-02-10'])
 
-    def test_cashflow_is_absent_from_mixed_import_and_silent_when_alone(self):
+    def test_cashflow_is_listed_as_skipped_in_import_review(self):
         path = self.base / '混合报表.xlsx'
         book = Workbook()
         cash = book.active
@@ -200,10 +207,15 @@ class SimplifiedUITest(unittest.TestCase):
         with patch('ledger_viewer.ui.messagebox.showinfo') as info:
             dialog = BatchImportDialog(self.app, [path])
             self.assertEqual([item[1] for item in dialog.items], ['利润表'])
-            self.assertEqual(dialog.skipped, [])
+            self.assertEqual(len(dialog.skipped), 2)
+            self.assertTrue(all('为现金流量表，已跳过' in reason for reason in dialog.skipped))
             dialog.destroy()
             only = self.base / '现金流量表.csv'
             only.write_text('项目,本期金额\n现金流入,100\n', encoding='utf-8')
             dialog = BatchImportDialog(self.app, [only])
-            self.assertFalse(dialog.winfo_exists())
+            self.assertEqual(dialog.items, [])
+            self.assertEqual(len(dialog.skipped), 1)
+            self.assertIn('为现金流量表，已跳过', dialog.skipped[0])
+            self.assertEqual(dialog.import_button.cget('state'), 'disabled')
+            dialog.destroy()
             info.assert_not_called()

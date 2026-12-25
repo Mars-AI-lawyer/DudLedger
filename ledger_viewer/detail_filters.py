@@ -11,7 +11,7 @@ TEXT_COLUMNS = {
     "summary": "e.summary",
     "voucher": "(e.voucher_type || e.voucher_no)",
     "code": "a.code",
-    "name": "a.name",
+    "name": "COALESCE(NULLIF(e.entry_name,''),a.name)",
     "counterparty": "e.counterparty",
     "aux": "e.auxiliary",
     "currency": "e.currency",

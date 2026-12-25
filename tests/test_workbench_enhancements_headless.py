@@ -120,7 +120,7 @@ class WorkbenchActionHeadlessTest(unittest.TestCase):
         panel.app.content.winfo_width.return_value = 728
         panel.visible, panel.width, panel.mode = True, None, 'issues'
         RightWorkbench.layout(panel)
-        panel.grid.assert_called_once_with(row=0, column=2, sticky='nsew')
+        panel.grid.assert_called_once_with(row=0, column=2, columnspan=1, sticky='nsew')
         panel.grip.grid.assert_called_once_with(row=0, column=1, sticky='ns')
         panel.place.assert_not_called()
         start_width = panel.configure.call_args.kwargs['width']

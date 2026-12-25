@@ -31,6 +31,17 @@ def run_checks(store: LedgerStore) -> list[Finding]:
         findings.append(Finding("提示", "覆盖范围", "缺少余额表", "无法与企业提供的科目余额表核对。"))
     if len(balance_sources) > 1:
         findings.append(Finding("提示", "余额表来源", "多个余额表", "科目余额页只显示所选的一份余额表，不把各期余额相加；请确认其期间与明细一致。"))
+    from .ledger_integrity import conflicts
+    from .detail_filters import VALID_DATE_SQL
+    invalid = db.execute(f"SELECT count(*) FROM entries e WHERE NOT coalesce(({VALID_DATE_SQL}),0)").fetchone()[0]
+    if invalid:
+        findings.append(Finding("待核", "日期", f"日期待核 {invalid} 行", "日期筛选不含这些分录。请在账套菜单核对原行或更新旧账套索引。"))
+    for _, label, locations in conflicts(store):
+        findings.append(Finding("待核", "同号凭证", label, "暂分开显示，未送审。" + " / ".join(locations)))
+    for code, names in db.execute("""SELECT a.code,group_concat(DISTINCT e.entry_name) FROM entries e
+            JOIN accounts a ON a.key=e.account_key WHERE e.entry_name<>'' AND a.code<>''
+            GROUP BY a.code HAVING COUNT(DISTINCT e.entry_name)>1"""):
+        findings.append(Finding("提示", "同码异名", code, "已按原行保留科目名称：" + names))
     missing_voucher = db.execute("SELECT COUNT(*) FROM entries WHERE voucher_no=''").fetchone()[0]
     if missing_voucher:
         findings.append(Finding("提示", "凭证穿透", "凭证号缺失", f"{missing_voucher} 条分录没有凭证号，无法可靠归并为同一张凭证；请检查列映射和原表。"))
@@ -49,7 +60,7 @@ def run_checks(store: LedgerStore) -> list[Finding]:
         if row["closing_debit_cents"] and row["closing_credit_cents"]:
             findings.append(Finding("提示", "余额列", subject, "同一行期末借方与贷方均有金额，请核对原表含义。"))
 
-    for row in db.execute("""SELECT e.*,a.code,a.name,s.filename,s.sheet FROM entries e
+    for row in db.execute("""SELECT e.*,a.code,COALESCE(NULLIF(e.entry_name,''),a.name) AS name,s.filename,s.sheet FROM entries e
             JOIN accounts a ON a.key=e.account_key JOIN sources s ON s.id=e.source_id
             WHERE e.debit_cents<>0 AND e.credit_cents<>0"""):
         findings.append(Finding("提示", "分录金额", f'{row["code"] or row["name"]} · {row["filename"]}/{row["sheet"]}:{row["row_no"]}', "同一行借贷都有金额，请核对原表。"))
@@ -58,7 +69,7 @@ def run_checks(store: LedgerStore) -> list[Finding]:
     for row in db.execute(f"""SELECT {scope} voucher_scope,voucher_type,voucher_no,
             SUM(debit_cents) debit,SUM(credit_cents) credit,COUNT(*) n
             FROM entries WHERE voucher_no<>'' AND (entry_date<>'' OR (fiscal_year<>'' AND period<>''))
-            GROUP BY voucher_scope,voucher_type,voucher_no HAVING debit<>credit"""):
+            GROUP BY voucher_scope,voucher_type,voucher_no,voucher_part HAVING debit<>credit"""):
         findings.append(Finding("待核", "凭证借贷", f'{row["voucher_scope"]} {row["voucher_type"]}{row["voucher_no"]}', f"已导入 {row['n']} 行，借方 {format_money(row['debit'])} 元，贷方 {format_money(row['credit'])} 元；可能是凭证不平，或所给明细未覆盖全部科目。"))
 
     for row in db.execute("""SELECT e.entry_date,e.fiscal_year,e.period,e.voucher_type,e.voucher_no,s.filename,e.row_no

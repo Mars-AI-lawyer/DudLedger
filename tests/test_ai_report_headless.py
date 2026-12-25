@@ -190,26 +190,28 @@ class AIReportHeadlessTest(unittest.TestCase):
         self.assertEqual(panel.account_canvas.configure.call_args.kwargs['scrollregion'], (0, 0, 285, 144))
         panel.account_scroll.grid.assert_called_once()
 
-    def test_start_button_prepares_and_starts_in_place_without_preview(self):
+    def test_start_button_requires_explicit_consent_even_if_preview_flag_false(self):
         panel = ReviewPanel.__new__(ReviewPanel)
         panel.app = SimpleNamespace(store=self.store, import_busy=False, controller=SimpleNamespace(preferences={}))
         panel.preparing = False
-        panel.review_accounts = {'其他应付款': Variable(True)}
         panel.progress, panel.lane, panel.category, panel.show_ignored = Variable(), Variable(), Variable(), Variable()
         panel.start_button, panel.cancel_button, panel.refresh, panel.view = Mock(), Mock(), Mock(), Mock()
         panel.view.selection.return_value = ()
+        with patch.object(panel, 'configure_request') as choose:
+            panel.new_batch()
+            choose.assert_called_once_with({'origin': '全账专项科目'})
         with patch('ledger_viewer.jev_ui.ConsentDialog') as preview, patch('ledger_viewer.jev_ui.ReviewJob') as job, \
              patch('ledger_viewer.jev_ui.get_api_key', return_value='fake'), \
              patch('ledger_viewer.jev_ui.get_deepseek_key', return_value=''):
-            panel.new_batch()
-            preview.assert_not_called()
+            panel.prepare({'review_accounts':['其他应付款'], 'route':'jev'}, preview=False)
+            preview.assert_called_once()
+            job.assert_not_called()
+            batch = preview.call_args.args[1]
+            self.assertEqual(batch_info(self.store, batch)['status'], 'preview')
+            panel._start_prepared_batch(self.store, batch)
             job.return_value.start.assert_called_once_with(self.store)
-            job.return_value.start.side_effect = ValueError('请检查密钥')
-            panel.new_batch()
-            self.assertIn('请检查密钥', panel.progress.get())
-        self.assertEqual(panel.lane.get(), 'candidates')
+        self.assertEqual(panel.lane.get(), 'review')
         self.assertEqual(json.loads(batch_info(self.store, panel.batch_id)['scope_json'])['review_accounts'], ['其他应付款'])
-        self.assertEqual(self.store.db.execute('SELECT count(*) FROM jev_batches').fetchone()[0], 2)
 
     def test_bulk_actions_only_use_current_vouchers_without_opening_details(self):
         source = self.store.path.parent / 'second.csv'

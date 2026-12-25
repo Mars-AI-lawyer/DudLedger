@@ -16,14 +16,14 @@ ROW_COUNT = 1238
 TOTAL_CENTS = 5423636800
 
 
-def agent(command, folder, *args):
+def agent(command, folder, mode, *args):
     result = subprocess.run(
-        [*command, '--agent-import', *map(str, args)], cwd=folder,
+        [*command, mode, *map(str, args)], cwd=folder,
         stdin=subprocess.DEVNULL, capture_output=True, encoding='utf-8', timeout=60,
         creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
     )
     if result.returncode:
-        raise RuntimeError(f'Agent {args[0]} failed ({result.returncode}): {result.stderr or result.stdout}')
+        raise RuntimeError(f'{mode} {args[0]} failed ({result.returncode}): {result.stderr or result.stdout}')
     return json.loads(result.stdout)
 
 
@@ -31,7 +31,7 @@ def exercise_import(command, folder, sample):
     source = folder / '模拟 序时账.xlsx'
     shutil.copyfile(sample, source)
     digest = file_hash(source)
-    preview = agent(command, folder, 'inspect', source, '--limit', 2)
+    preview = agent(command, folder, '--agent-import', 'inspect', source, '--limit', 2)
     if preview['sheets'] != ['序时账'] or preview['sha256'] != digest:
         raise RuntimeError('The executable did not read the expected workbook.')
 
@@ -41,13 +41,13 @@ def exercise_import(command, folder, sample):
         'mapping': {'date': 1, 'voucher_no': 2, 'summary': 3, 'account_code': 4,
                     'account_name': 5, 'debit': 6, 'credit': 7},
     }]}, ensure_ascii=False), encoding='utf-8')
-    checked = agent(command, folder, 'validate', plan)
+    checked = agent(command, folder, '--agent-import', 'validate', plan)
     if checked['status'] != 'ready' or checked['reports'][0]['stats']['imported_rows'] != ROW_COUNT:
         raise RuntimeError('The import plan did not pass validation with the expected row count.')
 
     book = folder / '便携 验证账套.sqlite'
     # The committed sample has date-format warnings; verify its values and totals below.
-    created = agent(command, folder, 'create', plan, '--output', book, '--accept-warnings')
+    created = agent(command, folder, '--agent-import', 'create', plan, '--output', book, '--accept-warnings')
     if created['status'] != 'created' or created['sheets'][0]['imported_rows'] != ROW_COUNT or not book.is_file():
         raise RuntimeError('The executable did not create the expected ledger.')
     if file_hash(source) != digest:
@@ -55,6 +55,11 @@ def exercise_import(command, folder, sample):
 
     check_book(book, digest)
     print(f'Headless import passed: {ROW_COUNT} entries, matching totals, intact source, and voucher lookup.')
+
+    query = agent(command, folder, '--agent-query', book, 'entries', '--limit', 1)
+    if query['read_only'] is not True or query['lines'] != ROW_COUNT or len(query['rows']) != 1:
+        raise RuntimeError('The executable did not return the expected read-only ledger query.')
+    print('Headless read-only query passed.')
 
 
 def check_book(book, source_digest):
@@ -87,7 +92,10 @@ def main():
                      *(bundled / 'ledger_viewer' / relative for relative in RESOURCES)]:
             if not path.is_file():
                 raise RuntimeError(f'Missing runtime file: {path.relative_to(app)}')
-        required = {'ledger_viewer.ui', 'ledger_viewer.agent_import', 'openpyxl', 'xlrd',
+        tkdnd = bundled / 'tkinterdnd2/tkdnd/win-x64'
+        if not (tkdnd / 'pkgIndex.tcl').is_file() or not any(tkdnd.glob('libtkdnd*.dll')):
+            raise RuntimeError('Missing Windows drag-and-drop runtime.')
+        required = {'ledger_viewer.ui', 'ledger_viewer.agent_import', 'ledger_viewer.agent_query', 'openpyxl', 'xlrd',
                     'keyring.backends.Windows', 'typesafe_sdk', 'tkinter'}
         examples = {MANUAL: ROOT / 'docs/index.html'}
         examples.update((relative, ROOT / relative) for relative in SAMPLE_FILES)

@@ -110,9 +110,11 @@ class LedgerSearchAndNavigationTest(unittest.TestCase):
             self.store.db.execute("UPDATE voucher_marks SET signature='old' WHERE voucher_key=?", (key,))
         app.note_hub.broadcast(key)
         self.assertIn('待复核', status.get())
-        with patch('ledger_viewer.ui.messagebox.askyesno', return_value=False):
-            toggle()
+        toggle()
+        self.assertFalse(list_marks(self.store))
+        toggle()
         self.assertEqual(list_marks(self.store)[0]['note'], '保留备注')
+        self.assertEqual(list_marks(self.store)[0]['status'], '内容变化')
         app.workbench.flush.return_value = True
         app.mark_selection.action_keys.return_value = [key]
         with patch('ledger_viewer.ui.messagebox.askyesno', return_value=True):
@@ -166,20 +168,13 @@ class LedgerSearchAndNavigationTest(unittest.TestCase):
 
 
 class SelectionAndSettingsTest(unittest.TestCase):
-    def test_import_mode_precedes_file_selection(self):
+    def test_import_opens_file_selection_locally_without_a_mode_prompt(self):
         app = Mock(import_busy=False)
         app.review_panel.preparing = False
-        stack = self.enterContext(ExitStack())
-        for name in ('tk.Toplevel', 'ttk.Frame', 'ttk.Label', 'center_window'):
-            stack.enter_context(patch('ledger_viewer.ui.' + name))
-        buttons = stack.enter_context(patch('ledger_viewer.ui.ttk.Button'))
-        for label, local in [('仅在本机处理', True), ('用 DeepSeek 识别', False)]:
+        with patch('ledger_viewer.ui.tk.Toplevel') as window:
             App.import_file(app)
-            app._select_import_files.assert_not_called()
-            actions = {c.kwargs['text']: c.kwargs['command'] for c in buttons.call_args_list}
-            actions[label]()
-            app._select_import_files.assert_called_once_with(local)
-            app._select_import_files.reset_mock()
+            app._select_import_files.assert_called_once_with(True)
+            window.assert_not_called()
 
     def test_toolbar_stacks_only_when_required(self):
         app = Mock()
@@ -267,7 +262,7 @@ class SelectionAndSettingsTest(unittest.TestCase):
         self.assertIn('尚未勾选', selection.display_info.get())
 
     def test_detail_enter_ignores_pointer_coordinates_but_click_guard_remains(self):
-        app = SimpleNamespace(store=Mock(), detail_view=Mock())
+        app = SimpleNamespace(store=Mock(), detail_view=Mock(), _cancel_link=Mock())
         app.detail_view.selection.return_value = ('42',)
         app.store.voucher_lines.return_value = []
         keyboard = SimpleNamespace(keysym='Return', x=2, y=2)
@@ -289,7 +284,7 @@ class SelectionAndSettingsTest(unittest.TestCase):
         app.mark_view.selection.return_value = ('selected',)
         keyboard = SimpleNamespace(keysym='Return', x=2, y=2)
         App.open_selected_mark_voucher(app, keyboard)
-        app.workbench.open_key.assert_called_once_with('key-selected')
+        app.workbench.open_key.assert_called_once_with('key-selected', from_marks=True)
         app.mark_view.identify_row.assert_not_called()
         app.mark_view.identify_column.assert_not_called()
 
@@ -298,7 +293,7 @@ class SelectionAndSettingsTest(unittest.TestCase):
         app.mark_view.identify_row.return_value = 'pointed'
         mouse = SimpleNamespace(keysym=None, x=30, y=30)
         App.open_selected_mark_voucher(app, mouse)
-        app.workbench.open_key.assert_called_once_with('key-pointed')
+        app.workbench.open_key.assert_called_once_with('key-pointed', from_marks=True)
         app.mark_view.identify_column.return_value = '#0'
         self.assertEqual(App.open_selected_mark_voucher(app, mouse), 'break')
 

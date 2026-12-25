@@ -1,7 +1,7 @@
 """Configurable voucher actions with safeguards for text entry and dialogs."""
 
-DEFAULT_SHORTCUTS = {'mark': 'Shift+F', 'join': 'Shift+G'}
-SHORTCUT_LABELS = {'mark': '关注凭证', 'join': '加入问题工作台'}
+DEFAULT_SHORTCUTS = {'mark': 'Shift+F', 'join': 'Shift+G', 'prev': 'Shift+P', 'next': 'Shift+N'}
+SHORTCUT_LABELS = {'mark': '关注凭证', 'join': '加入问题工作台', 'prev': '上一张凭证', 'next': '下一张凭证'}
 MODIFIERS = ('Ctrl', 'Alt', 'Shift', 'Cmd')
 
 
@@ -27,7 +27,7 @@ def normalize_shortcut(value):
 
 
 def validate_shortcuts(values):
-    normalized = {key: normalize_shortcut(values[key]) for key in DEFAULT_SHORTCUTS}
+    normalized = {key: normalize_shortcut(values[key]) for key in DEFAULT_SHORTCUTS if key in values}
     if len(set(normalized.values())) != len(normalized):
         raise ValueError('两个操作不能使用相同的快捷键。')
     return normalized
@@ -75,6 +75,12 @@ class VoucherShortcuts:
         if action is None:
             return
         top = event.widget.winfo_toplevel()
+        if action in ('prev', 'next'):
+            callback = getattr(top, 'navigate_voucher', None)
+            if callback:
+                callback(action)
+                return 'break'
+            return
         sources = app.voucher_actions.sources
         view = event.widget if event.widget in sources else None
         if top is not app:

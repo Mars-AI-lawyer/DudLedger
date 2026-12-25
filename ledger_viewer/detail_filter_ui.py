@@ -85,6 +85,11 @@ class DetailFilterDialog(tk.Toplevel):
                              for key, label in labels.items()}
         body = ttk.Frame(self, padding=14)
         body.pack(fill='both', expand=True)
+        def accounts():
+            self.destroy()
+            app.toggle_detail_accounts()
+
+        ttk.Button(body, text="显示或收起科目树", command=accounts, style='Ghost.TButton').pack(anchor='w', pady=(0,6))
         self.field = ttk.Combobox(body, values=tuple(self.field_labels.values()), state='readonly', width=34)
         self.field.pack(fill='x', pady=(0, 10))
         self.field.set(self.field_labels[column])

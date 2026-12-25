@@ -57,7 +57,7 @@ def get_issue(store, issue_id):
     return dict(row)
 
 
-def save_issue(store, issue_id, revision, title, status, description, notes):
+def save_issue(store, issue_id, revision, title, status, description, notes, materials=None):
     title = title.strip()
     if not title:
         raise ValueError("问题名称不能为空")
@@ -67,8 +67,8 @@ def save_issue(store, issue_id, revision, title, status, description, notes):
     if other:
         raise ValueError("已有同名问题，请使用其他名称")
     with store.db:
-        cursor = store.db.execute("""UPDATE dd_issues SET title=?,status=?,description=?,notes=?,revision=revision+1
-            WHERE id=? AND revision=?""", (title, status, description, notes, issue_id, revision))
+        cursor = store.db.execute("""UPDATE dd_issues SET title=?,status=?,description=?,notes=?,materials=COALESCE(?,materials),revision=revision+1
+            WHERE id=? AND revision=?""", (title, status, description, notes, materials, issue_id, revision))
         if not cursor.rowcount:
             raise ValueError("问题已被其他窗口修改；当前输入已保留，请复制后重新打开问题核对")
     return revision + 1

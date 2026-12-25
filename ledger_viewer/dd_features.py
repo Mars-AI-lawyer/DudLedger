@@ -171,7 +171,7 @@ class FeatureContext:
         self.bases = materiality_bases(store)
         self.amount_line_cents = self._resolve_amount_line_cents()
         account_amounts: dict[str, list[int]] = {}
-        for row in store.db.execute("""SELECT a.name account,
+        for row in store.db.execute("""SELECT COALESCE(NULLIF(e.entry_name,''),a.name) account,
             MAX(ABS(e.debit_cents),ABS(e.credit_cents)) amount FROM entries e
             JOIN accounts a ON a.key=e.account_key WHERE MAX(ABS(e.debit_cents),ABS(e.credit_cents))>0"""):
             account_amounts.setdefault(row["account"], []).append(row["amount"])

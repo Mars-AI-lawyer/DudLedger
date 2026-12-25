@@ -273,8 +273,14 @@ def preview_page(store, batch_id, page=0, page_size=20):
 
 
 def batch_info(store, batch_id):
-    return store.db.execute('''SELECT b.*,r.body_json FROM jev_batches b JOIN jev_rules r ON r.id=b.rule_id
+    info = store.db.execute('''SELECT b.*,r.body_json FROM jev_batches b JOIN jev_rules r ON r.id=b.rule_id
         WHERE b.id=?''', (batch_id,)).fetchone()
+
+
+    if info and (question := json.loads(info['scope_json']).get('question')):
+        from .specialist_snapshot import with_question
+        return {**dict(info), 'body_json': encode(with_question(json.loads(info['body_json']), question))}
+    return info
 
 
 def batch_counts(store, batch_id) -> dict:
@@ -287,11 +293,15 @@ def batch_counts(store, batch_id) -> dict:
     counts['vouchers'] = store.db.execute('SELECT COUNT(DISTINCT voucher_key) FROM jev_results WHERE batch_id=?', (batch_id,)).fetchone()[0]
     groups = store.db.execute('''SELECT
         MIN(status IN ('success','failed','skipped')) finished,
-        MIN(status='success') successful,
+        MIN(status='success' AND NOT stale) successful,
+        MAX(stale) outdated,
+        MAX(status IN ('failed','interrupted','cancelled') AND NOT stale) retryable,
         MAX(status='failed') failed
         FROM jev_results WHERE batch_id=? GROUP BY voucher_key''', (batch_id,)).fetchall()
     counts['finished_vouchers'] = sum(row['finished'] for row in groups)
     counts['successful_vouchers'] = sum(row['successful'] for row in groups)
+    counts['stale_vouchers'] = sum(row['outdated'] for row in groups)
+    counts['retryable_vouchers'] = sum(row['retryable'] for row in groups)
     counts['failed_vouchers'] = sum(row['finished'] and row['failed'] for row in groups)
     counts['skipped_vouchers'] = store.db.execute("SELECT COUNT(DISTINCT voucher_key) FROM jev_results WHERE batch_id=? AND status='skipped'", (batch_id,)).fetchone()[0]
     counts['cached'] = store.db.execute('SELECT COUNT(*) FROM jev_results WHERE batch_id=? AND cached=1', (batch_id,)).fetchone()[0]
@@ -307,7 +317,7 @@ def refresh_staleness(store, batch_id):
                 store.db.execute('UPDATE jev_results SET stale=1 WHERE batch_id=?', (batch_id,))
             return
     current = {row['id']: fingerprint(row, send_fields(row)) for row in store.db.execute('''
-        SELECT e.*,a.code,a.name,s.sha256,s.original_path,s.sheet FROM jev_results r
+        SELECT e.*,a.code,COALESCE(NULLIF(e.entry_name,''),a.name) AS name,s.sha256,s.original_path,s.sheet FROM jev_results r
         JOIN entries e ON e.id=r.entry_id JOIN accounts a ON a.key=e.account_key
         JOIN sources s ON s.id=e.source_id WHERE r.batch_id=?''', (batch_id,))}
     with store.db:
@@ -546,7 +556,7 @@ def snapshot_is_current(path, snapshot):
     db = sqlite3.connect(path)
     db.row_factory = sqlite3.Row
     try:
-        row = db.execute("""SELECT e.*,a.code,a.name,s.sha256,s.original_path,s.sheet FROM entries e
+        row = db.execute("""SELECT e.*,a.code,COALESCE(NULLIF(e.entry_name,''),a.name) AS name,s.sha256,s.original_path,s.sheet FROM entries e
             JOIN accounts a ON a.key=e.account_key JOIN sources s ON s.id=e.source_id WHERE e.id=?""", (snapshot['entry_id'],)).fetchone()
         stale = db.execute('SELECT stale FROM jev_results WHERE id=?', (snapshot['id'],)).fetchone()
         return bool(row and stale and not stale[0] and fingerprint(row, send_fields(row)) == snapshot['fingerprint'])
@@ -586,6 +596,14 @@ class ReviewJob:
                 if not info or info['status'] != 'preview':
                     raise ValueError('批次已开始或失效，请重新开始抽查')
                 special = json.loads(info['body_json']).get('profile') == 'account-special-v1'
+                route = json.loads(info['scope_json']).get('route', 'auto')
+                policy = store.setting('send_policy')
+                if policy == 'local' or (policy in ('jev', 'deepseek') and policy != route):
+                    raise ValueError('本账套的外发设置已变，请重新预览。')
+                if special and route in ('jev', 'deepseek'):
+                    self._provider_order = (route,)
+                    if not (self._key if route == 'jev' else self._deepseek_key):
+                        raise ValueError('所选服务未配置密钥，请在设置中配置，或返回更换服务。')
                 if not self._key and not (special and self._deepseek_key):
                     raise ValueError('请先在设置中保存 Jev 或 DeepSeek API Key')
                 # Lock the database while validating the scope and marking consent.
@@ -638,7 +656,8 @@ class ReviewJob:
             info = batch_info(store, self.batch_id)
             rules = json.loads(info['body_json'])
             # Freeze the grouped party list for the whole run so cache keys and sent content match.
-            parties = (review_party_context(store.related_parties()) if rules.get('profile') == 'account-special-v1'
+            party_rows = store.related_parties() if json.loads(info['scope_json']).get('include_parties', True) else []
+            parties = (review_party_context(party_rows) if rules.get('profile') == 'account-special-v1'
                        else role_grouped_names(store.related_parties()))
             # Queue at most four tasks, so cancellation never leaves a large request backlog.
             groups = iter_voucher_groups(store, self.batch_id)
@@ -720,18 +739,21 @@ class ReviewJob:
         for provider in self._provider_order:
             if provider == 'jev' and self._key and not self._jev_exhausted.is_set():
                 return provider
-        return 'deepseek'
+        return self._provider_order[-1]
 
     def _request_specialist(self, payloads, rules, feature, parties, before_send, info):
         from .specialist_rules import rules_for_accounts
-        from .specialist_snapshot import snapshot_current
+        from .specialist_snapshot import route_allowed, snapshot_current
         from .deepseek_review import request_review as flash_review, chat
         from .store import LedgerStore
         adapted = rules_for_accounts(rules, feature['review_accounts'])
+        route = json.loads(info['scope_json']).get('route', 'auto')
+
         def current():
             reader = LedgerStore.connect_existing(self.path)
             try:
-                return before_send() and snapshot_current(reader, info, check_entries=False)
+                return (route_allowed(reader, route) and before_send()
+                        and snapshot_current(reader, info, check_entries=False))
             finally:
                 reader.close()
         attempts, reasons = 0, []
@@ -742,11 +764,13 @@ class ReviewJob:
                 result = request_review(payloads, adapted, self._key, self.cancel, self.client_factory, current,
                     parties, {'facts': feature['facts'], 'background': feature['background']})
             else:
+                if not self._deepseek_key:
+                    continue
                 result = flash_review(payloads, adapted, self._deepseek_key, self.cancel, before_send=current,
                     parties=parties, features=feature['facts'], background=feature['background'],
                     chat_fn=self.deepseek_chat or chat)
             attempts += result['attempts']
-            if (result.get('quota') or result.get('unavailable')) and provider != 'deepseek':
+            if (result.get('quota') or result.get('unavailable')) and provider != self._provider_order[-1]:
                 self._jev_exhausted.set()
                 reasons.append(result['error'] if result.get('unavailable') else 'Jev 余额或额度不足')
                 continue
@@ -768,11 +792,23 @@ def save_review(store, key, status, note):
             DO UPDATE SET status=excluded.status,note=excluded.note,updated_at=CURRENT_TIMESTAMP''', (key, status, note))
 
 
-def save_feedback(store, key, feedback):
+def feedback_evidence(lines):
+    # Fingerprint binds raw source, cache key binds prompt, history and parties.
+    # Include the actual judgment so new hits on the same input return to review.
+    return digest(sorted((r['fingerprint'], r['cache_key'], r['response_json'] or '') for r in lines))
+
+
+def save_feedback(store, key, feedback, batch_id=None):
     """律师反馈第一阶段只保存，不参与自动训练；'' 表示取消忽略。"""
-    if feedback not in FEEDBACKS:
+    if feedback not in (*FEEDBACKS, 'linked'):
         raise ValueError('无效反馈')
+    if batch_id is None:
+        batch_id = store.db.execute('SELECT max(batch_id) FROM jev_results WHERE voucher_key=?', (key,)).fetchone()[0]
+    lines = store.db.execute('SELECT * FROM jev_results WHERE voucher_key=? AND batch_id=?', (key, batch_id)).fetchall()
     with store.db:
+        if lines:
+            store.db.execute('INSERT OR REPLACE INTO voucher_feedback(voucher_key,evidence,decision) VALUES(?,?,?)',
+                             (key, feedback_evidence(lines), feedback))
         store.db.execute('''INSERT INTO jev_reviews(voucher_key,status,note,feedback) VALUES(?,?,?,?) ON CONFLICT(voucher_key)
             DO UPDATE SET feedback=excluded.feedback,updated_at=CURRENT_TIMESTAMP''', (key, '待核', '', feedback))
 
@@ -921,11 +957,7 @@ def voucher_totals(store):
     cached = getattr(store, '_voucher_total_cache', None)
     if cached and cached[0] == revision:
         return cached[1]
-    expression = """CASE WHEN e.voucher_no<>'' AND e.fiscal_year<>'' AND e.period<>''
-        THEN json_array('period',e.fiscal_year,e.period,e.voucher_type,e.voucher_no)
-        WHEN e.voucher_no<>'' AND e.entry_date<>''
-        THEN json_array('date',e.entry_date,e.voucher_type,e.voucher_no)
-        ELSE json_array('row',s.original_path,s.sheet,e.row_no) END"""
+    from .ledger_integrity import KEY_SQL as expression
     totals = {row['key']: row['n'] for row in store.db.execute(
         f"SELECT {expression} key,COUNT(*) n FROM entries e JOIN sources s ON s.id=e.source_id GROUP BY key")}
     store._voucher_total_cache = (revision, totals)
@@ -955,6 +987,7 @@ def voucher_result_context(store, batch_id, totals=None):
     return dict(info=dict(info), rules=rules, thresholds=historical_thresholds,
         bailian_thresholds=display_rules.get('bailian_thresholds', rules.get('bailian_thresholds', historical_thresholds)),
         notes={r['voucher_key']: dict(r) for r in store.db.execute('SELECT * FROM jev_reviews')},
+        feedback_map={(r['voucher_key'], r['evidence']): r['decision'] for r in store.db.execute('SELECT * FROM voucher_feedback')},
         overrides=category_overrides(store), totals=voucher_totals(store) if totals is None else totals, groups=groups)
 
 
@@ -972,7 +1005,12 @@ def voucher_results(store, batch_id, tier='谨慎', lane='scored', account='', c
         thresholds = context.get('bailian_thresholds', context['thresholds']) if provider == 'bailian' else context['thresholds']
         threshold = None if prompt else thresholds[tier or '谨慎']
         max_score = None if prompt else max((r['score'] for r in successful if r['score'] is not None), default=None)
-        if lane == 'completed':
+        feedback = context.get('feedback_map', {}).get((key, feedback_evidence(lines)), '')
+        if lane in ('linked', 'ignore'):
+            hits = lines if feedback == lane else []
+        elif lane == 'review':
+            hits = [r for r in successful if needs_review(r, threshold, tier)]
+        elif lane == 'completed':
             hits = lines if all(r['status'] in ('success', 'failed', 'skipped') for r in lines) else []
         elif lane == 'candidates':
             hits = [r for r in lines if r['stale'] or r['status'] in ('failed', 'interrupted', 'cancelled')
@@ -988,8 +1026,7 @@ def voucher_results(store, batch_id, tier='谨慎', lane='scored', account='', c
             hits = lines
         if not hits:
             continue
-        feedback = notes.get(key, {}).get('feedback') or ''
-        if feedback == 'ignore' and not include_ignored and lane in ('candidates', 'scored', 'uncertain'):
+        if feedback in ('ignore', 'linked') and not include_ignored and lane in ('candidates', 'scored', 'uncertain', 'review'):
             continue
         if account:
             hits = [r for r in hits if account.casefold() in (r['local']['code'] + ' ' + r['local']['name']).casefold()]
@@ -1018,11 +1055,18 @@ def voucher_results(store, batch_id, tier='谨慎', lane='scored', account='', c
             hits = [r for r in hits if period == f"{r['local']['fiscal_year']}/{r['local']['period']}"]
         if not hits:
             continue
-        amounts = {}
-        for row in hits:
+        totals_by_currency = {}
+        for row in lines:
             local = row['local']
             currency = local['currency'] or '币种未注明'
-            amounts[currency] = max(amounts.get(currency, 0), abs(local['debit_cents']), abs(local['credit_cents']))
+            sums = totals_by_currency.setdefault(currency, [0, 0])
+            sums[0] += local['debit_cents']
+            sums[1] += local['credit_cents']
+        amounts = {c: debit if debit == credit else max(abs(debit), abs(credit))
+                   for c, (debit, credit) in totals_by_currency.items()}
+        amount_label = '、'.join((c + ' ' if c != '币种未注明' else '') +
+            (format_money(d, True) if d == cr else f'借 {format_money(d, True)} / 贷 {format_money(cr, True)}')
+            for c, (d, cr) in totals_by_currency.items())
         currencies = tuple(sorted(amounts))
         result.append({'key': key, 'lines': lines, 'hits': hits, 'score': max_score,
             'review_accounts': (features or {}).get('review_accounts', []),
@@ -1031,11 +1075,11 @@ def voucher_results(store, batch_id, tier='谨慎', lane='scored', account='', c
             'categories': categories,
             'labels': [label for _identifier, label, _sources, _probability in categories] or ['待分类'],
             'reasons': (features or {}).get('facts', []),
-            'amounts': amounts, 'sort_currency': currencies,
+            'amounts': amounts, 'amount_label': amount_label, 'sort_currency': currencies,
             'sort_amount': amounts[currencies[0]] if len(currencies) == 1 else 0,
             'partial': len(successful) + sum(r['status'] == 'skipped' for r in lines) < max(totals.get(key, 0), len(lines)),
             'local_total': totals.get(key, 0),
             'review': notes.get(key, {'status': '待核', 'note': '', 'feedback': ''}),
-            'feedback': feedback})
+            'feedback': feedback, 'previous_feedback': notes.get(key, {}).get('feedback', '')})
     # Group currency before amounts; no numeric comparison across different currencies.
     return result if prompt else sorted(result, key=lambda g: (-(g['score'] if g['score'] is not None else -1), g['sort_currency'], -g['sort_amount'], g['key']))

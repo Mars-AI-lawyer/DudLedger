@@ -55,7 +55,7 @@ def fixture(width=1160, height=690, transparent='systemTransparent'):
     owner.winfo_height.side_effect = lambda: owner.height
     owner.tk.call.return_value = 1.33
     owner.store = None
-    owner.import_cta = target(owner, width - 100, 17, 84)
+    owner.welcome_import = target(owner, width//2 - 90, height//2, 94)
     owner.nav_buttons = [target(owner, 9, 100 + index * 48) for index in range(5)]
     owner.workbench_button = target(owner, 9, 320)
     owner.settings_button = target(owner, 9, height - 55, 72)
@@ -68,7 +68,7 @@ def fixture(width=1160, height=690, transparent='systemTransparent'):
     tour._slide_offset = 0
     tour._card_width, tour._card_height = 300, 145
     tour._layout_key = tour._poll_id = tour._animation_id = None
-    tour.target = owner.import_cta
+    tour.target = owner.welcome_import
     tour._fallback = []
     tour.mask, tour.canvas = NativeLayer(), Mock()
     tour._mask_sections = [(tour.mask, tour.canvas)]

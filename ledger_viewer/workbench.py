@@ -312,6 +312,8 @@ class RightWorkbench(ttk.Frame):
         more = ttk.Menubutton(controls, text='更多', width=0)
         more.pack(side='right')
         menu = tk.Menu(more, tearoff=False)
+        menu.add_command(label='抽查本问题凭证…', command=lambda: self.app.begin_review(self.issue_id))
+        menu.add_command(label='导出本问题底稿…', command=lambda: self.app.export_workpaper(issue_id=self.issue_id))
         menu.add_command(label='加入其他问题…', command=lambda: self.choose_issue(self.voucher_selection.action_keys()))
         menu.add_command(label='移除所选关联', command=self.remove_selected_links)
         menu.add_separator()
@@ -664,8 +666,13 @@ class RightWorkbench(ttk.Frame):
         width = max(lower, min(upper, desired))
         self.configure(width=width)
         self.grid_propagate(False)
-        self.grip.grid(row=0, column=1, sticky='ns')
-        self.grid(row=0, column=2, sticky='nsew')
+        if self.mode == 'issues' and self.app.current_page() == 'marks':
+            self.grip.grid_remove()
+            self.grid(row=0, column=0, columnspan=3, sticky='nsew')
+            self.lift()
+        else:
+            self.grip.grid(row=0, column=1, sticky='ns')
+            self.grid(row=0, column=2, columnspan=1, sticky='nsew')
         if self.mode == 'calculator' and self.active_tools:
             self.active_tools.set_compact_width(width - 8)
             self.calc_source_label.configure(wraplength=width - 16)
@@ -853,12 +860,16 @@ class RightWorkbench(ttk.Frame):
         self.description = tk.Text(self.detail, height=3, width=1, wrap="word", undo=True)
         self.description.pack(fill="x", pady=(3, 8))
         self.description.insert("1.0", item["description"])
-        ttk.Label(self.detail, text="核查笔记").pack(anchor="w")
+        ttk.Label(self.detail, text="需补材料（对外清单仅取此栏和问题名、凭证信息）").pack(anchor="w")
+        self.materials = tk.Text(self.detail, height=3, width=1, wrap="word", undo=True)
+        self.materials.pack(fill="x", pady=(3, 8))
+        self.materials.insert("1.0", item.get("materials", ""))
+        ttk.Label(self.detail, text="内部核查笔记").pack(anchor="w")
         self.notes = tk.Text(self.detail, height=6, width=1, wrap="word", undo=True)
         self.notes.pack(fill="x", pady=(3, 8))
         self.notes.insert("1.0", item["notes"])
         def capture():
-            return (self.title_var.get(), self.status_var.get(), self.description.get("1.0", "end-1c"), self.notes.get("1.0", "end-1c"))
+            return (self.title_var.get(), self.status_var.get(), self.description.get("1.0", "end-1c"), self.notes.get("1.0", "end-1c"), self.materials.get("1.0", "end-1c"))
         def save(value):
             item["revision"] = data.save_issue(self.app.store, issue_id, item["revision"], *value)
             self.issue_title.set(value[0])
@@ -866,7 +877,7 @@ class RightWorkbench(ttk.Frame):
         self.draft = Draft(self.editor_owner, capture, save, self.feedback)
         self.title_var.trace_add("write", self.draft.changed)
         self.status_var.trace_add("write", self.draft.changed)
-        for widget in (title, status, self.description, self.notes):
+        for widget in (title, status, self.description, self.notes, self.materials):
             self.draft.watch(widget)
         self.feedback.set("已保存")
         self.refresh_directory()
@@ -1048,6 +1059,15 @@ class RightWorkbench(ttk.Frame):
             self.app.note_hub.broadcast(key)
             self.app.update_mark_indicators(key)
         item = data.get_issue(self.app.store, issue_id)
+        if self.app.current_page() == 'review':
+            panel = self.app.review_panel
+            applicable = [key for key in keys if key in panel.rows and panel._actionable(panel.rows[key])]
+            if applicable and panel.batch_id and messagebox.askyesno('处理本批线索',
+                    f'将对应的 {len(applicable)} 条 AI 线索标为已归入问题？', parent=self.app):
+                from .jev_review import save_feedback
+                for key in applicable:
+                    save_feedback(self.app.store, key, 'linked', panel.batch_id)
+                panel.refresh_rows()
         self.feedback.set(link_feedback(item['title'], result))
         self.app.status.set(self.feedback.get())
 
@@ -1088,7 +1108,7 @@ class RightWorkbench(ttk.Frame):
         self.app.locate_issue_voucher(keys[0])
         return True
 
-    def open_key(self, key):
+    def open_key(self, key, *, from_marks=False):
         if not self.flush():
             return
         try:
@@ -1097,7 +1117,16 @@ class RightWorkbench(ttk.Frame):
             messagebox.showinfo('无法打开凭证', str(exc), parent=self.app)
             return
         if item['entry_id'] is not None:
-            return self.app.open_voucher(None, entry_id=item['entry_id'])
+            if from_marks:
+                queue = ('本次关注', tuple(i for i in self.app.mark_entry_ids.values() if i is not None))
+            elif self.issue_id:
+                keys = [r[0] for r in self.app.store.db.execute('SELECT voucher_key FROM dd_issue_vouchers WHERE issue_id=? ORDER BY created_at,rowid', (self.issue_id,))]
+                from .voucher_summary import summaries_for_keys
+                snapshots = summaries_for_keys(self.app.store, keys)
+                queue = ('本问题', tuple(snapshots[k]['entry_id'] for k in keys if snapshots[k]['entry_id']))
+            else:
+                queue = None
+            return self.app.open_voucher(None, entry_id=item['entry_id'], origin=queue)
         self.open_snapshot(item)
 
     def open_stored_snapshot(self):

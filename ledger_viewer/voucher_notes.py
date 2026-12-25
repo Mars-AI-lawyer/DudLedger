@@ -22,26 +22,14 @@ def voucher_key(row) -> str:
         parts = ["date", row["entry_date"], row["voucher_type"], row["voucher_no"]]
     else:
         parts = ["row", row["original_path"], row["sheet"], row["row_no"]]
+    if parts[0] != "row" and "voucher_part" in row.keys() and row["voucher_part"]:
+        parts.append(row["voucher_part"])
     return json.dumps(parts, ensure_ascii=False, separators=(",", ":"))
 
 
 def voucher_lines_for_key(store: LedgerStore, key: str) -> list:
-    try:
-        parts = json.loads(key)
-    except (TypeError, ValueError):
-        return []
-    base = """SELECT e.*,a.code,a.name,s.filename,s.sheet,s.original_path,s.mapping_json
-        FROM entries e JOIN accounts a ON a.key=e.account_key
-        JOIN sources s ON s.id=e.source_id WHERE """
-    if len(parts) == 5 and parts[0] == "period":
-        condition, args = "e.fiscal_year=? AND e.period=? AND e.voucher_type=? AND e.voucher_no=?", parts[1:]
-    elif len(parts) == 4 and parts[0] == "date":
-        condition, args = "e.entry_date=? AND e.voucher_type=? AND e.voucher_no=? AND (e.fiscal_year='' OR e.period='')", parts[1:]
-    elif len(parts) == 4 and parts[0] == "row":
-        condition, args = "s.original_path=? AND s.sheet=? AND e.row_no=?", parts[1:]
-    else:
-        return []
-    return store.db.execute(base + condition + " ORDER BY e.source_id,e.row_no,e.id", args).fetchall()
+    from .voucher_summary import voucher_lines_many
+    return voucher_lines_many(store, [key]).get(key, [])
 
 
 def voucher_signature(lines: list) -> str:
@@ -78,9 +66,20 @@ def save_mark_by_key(store: LedgerStore, key: str, note: str) -> None:
         store.db.execute("UPDATE voucher_marks SET note=?,signature=?,updated_at=CURRENT_TIMESTAMP WHERE voucher_key=?", (note, signature, key))
 
 
-def remove_mark(store: LedgerStore, key: str) -> None:
+def unmark_many(store: LedgerStore, keys, *, retain=True):
     with store.db:
-        store.db.execute("DELETE FROM voucher_marks WHERE voucher_key=?", (key,))
+        for key in keys:
+            if retain:
+                store.db.execute("""INSERT OR REPLACE INTO archived_notes(voucher_key,note,signature)
+                    SELECT voucher_key,note,signature FROM voucher_marks WHERE voucher_key=? AND note<>''""", (key,))
+            else:
+                store.db.execute('DELETE FROM archived_notes WHERE voucher_key=?', (key,))
+            store.db.execute("DELETE FROM voucher_marks WHERE voucher_key=?", (key,))
+
+
+def remove_mark(store: LedgerStore, key: str) -> None:
+    unmark_many(store, [key])
+
 
 
 def update_mark_note(store: LedgerStore, key: str, note: str) -> None:
@@ -99,6 +98,8 @@ def mark_for_entry(store: LedgerStore, entry_id: int):
 def mark_status(lines, mark):
     if not lines:
         return "未匹配"
+    if any("voucher_pending" in line.keys() and line["voucher_pending"] for line in lines):
+        return "同号待核"
     return "内容变化" if voucher_signature(lines) != mark["signature"] else "正常"
 
 

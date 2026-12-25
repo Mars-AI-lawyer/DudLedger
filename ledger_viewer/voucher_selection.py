@@ -10,6 +10,7 @@ class VoucherSelection:
         self.checked = set()
         self.anchor = None
         self.scope = None
+        self.batch = True
         view.voucher_selection = self
         self.tag = f'VoucherSelection:{id(self)}'
         view.bindtags((self.tag, *view.bindtags()))
@@ -22,6 +23,17 @@ class VoucherSelection:
         self.display_info = tk.StringVar(value='')
         self.context = ''
         self.feedback = ''
+
+    def set_batch(self, enabled):
+        self.batch = enabled
+        self.view.configure(show='tree headings' if enabled else 'headings')
+        if hasattr(self, 'buttons'):
+            if enabled:
+                self.buttons.grid()
+            else:
+                self.buttons.grid_remove()
+        if not enabled:
+            self.clear()
 
     def row_keys(self, rows):
         keys = []
@@ -69,7 +81,8 @@ class VoucherSelection:
             keys = self.action_keys()
             tools = getattr(self.view, 'cell_tools', None)
             rows = (tools.selection_range()[0] if tools else ()) or self.view.selection()
-            self.info.set(f'选中 {len(rows)} 行 · 涉及 {len(keys)} 张凭证 · 尚未勾选' if keys else '')
+            suffix = ' · 尚未勾选' if getattr(self, 'batch', True) else ''
+            self.info.set(f'选中 {len(rows)} 行 · 涉及 {len(keys)} 张凭证' + suffix if keys else '')
         base = self.info.get() or self.context
         if self.feedback:
             base = (base + ' · ' if base else '') + self.feedback
@@ -95,7 +108,7 @@ class VoucherSelection:
 
     def press(self, event):
         view = self.view
-        if view.identify_column(event.x) != '#0' or view.identify_region(event.x, event.y) == 'separator':
+        if not self.batch or view.identify_column(event.x) != '#0' or view.identify_region(event.x, event.y) == 'separator':
             return
         row = view.identify_row(event.y)
         if not row:
@@ -127,6 +140,7 @@ def selection_bar(parent, selection):
     label.grid(row=0, column=0, sticky='w')
     actions = ttk.Frame(frame)
     actions.grid(row=0, column=1, sticky='e')
+    selection.buttons = actions
     frame.columnconfigure(0, weight=1)
     ttk.Button(actions, text='清空勾选', width=0, command=selection.clear).pack(side='right')
     ttk.Button(actions, text='本页全选', width=0, command=selection.toggle_all).pack(side='right', padx=4)

@@ -15,13 +15,20 @@ def requires_background(paths):
         return True
 
 
+class SheetList(list):
+    def __init__(self):
+        super().__init__()
+        self.hidden = set()
+
+
 def inventory(paths, templates, cancelled, report):
-    items, skipped, errors = [], [], {}
+    items, skipped, errors = SheetList(), [], {}
     for path in dict.fromkeys(paths):
         check_cancelled(cancelled)
         report(f"正在读取 {path.name}")
         try:
-            names = sheet_names(path)
+            hidden = set()
+            names = sheet_names(path, hidden=hidden)
         except Exception as exc:
             skipped.append(f"{path.name}：{exc}")
             continue
@@ -29,11 +36,14 @@ def inventory(paths, templates, cancelled, report):
             check_cancelled(cancelled)
             try:
                 if is_cashflow_sheet(path, sheet):
+                    skipped.append(f"{path.name} / {sheet} 为现金流量表，已跳过")
                     continue
                 spec = classify_sheet(path, sheet, templates)
             except Exception as exc:
                 errors[len(items)] = f"识别失败：{exc}；可手动调整"
                 spec = None
+            if sheet in hidden:
+                items.hidden.add(len(items))
             items.append((path, sheet, spec))
     check_cancelled(cancelled)
     return items, skipped, errors
