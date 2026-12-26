@@ -96,7 +96,7 @@ VIEW_COLUMNS = {
 
 DEFAULT_COLUMNS = {
     "balance": ["code", "name", "pd", "pc", "cd", "cc", "n"],
-    "detail": ["date", "voucher", "name", "summary", "debit", "credit"],
+    "detail": ["date", "voucher", "name", "summary", "counterparty", "debit", "credit", "marked"],
     "voucher": ["code", "name", "summary", "debit", "credit"],
 }
 
@@ -241,7 +241,7 @@ class SettingsDialog(tk.Toplevel):
         home_row = ttk.Frame(body)
         home_row.pack(fill="x", pady=(9, 0))
         ttk.Label(home_row, text="打开账套后显示").pack(side="left")
-        self.home_view = tk.StringVar(value="明细账" if parent.store and parent.store.setting("home_view", "detail") == "detail" else "科目总览")
+        self.home_view = tk.StringVar(value="明细账" if parent.store and parent.store.setting("home_view", "summary") == "detail" else "科目总览")
         home_combo = ttk.Combobox(home_row, textvariable=self.home_view, values=("科目总览", "明细账"), state="readonly" if parent.store else "disabled", width=11)
         home_combo.pack(side="left", padx=8)
         home_combo.bind("<<ComboboxSelected>>", lambda _event: parent.store.save_setting("home_view", "detail" if self.home_view.get() == "明细账" else "summary"))
@@ -266,27 +266,18 @@ class SettingsDialog(tk.Toplevel):
         ttk.Checkbutton(body, text="显示表格虚线（关闭后大表滚动更轻快）", variable=self.grid_lines,
                         command=lambda: parent.controller.set_grid_lines(self.grid_lines.get())).pack(anchor="w", pady=(7, 0))
         ttk.Separator(body).pack(fill='x', pady=12)
-        location_details = ttk.Frame(body)
-        def toggle_folder():
-            if location_details.winfo_manager():
-                location_details.pack_forget()
-                folder_toggle.configure(text='▸ 新账套保存位置')
-            else:
-                location_details.pack(fill='x', after=folder_toggle)
-                folder_toggle.configure(text='▾ 新账套保存位置')
-        folder_toggle = ttk.Button(body, text='▸ 新账套保存位置', command=toggle_folder, style='Ghost.TButton')
-        folder_toggle.pack(anchor='w')
+        ttk.Label(body, text='Excel 导入 · 新账套保存位置').pack(anchor='w')
         self.book_location_mode = tk.StringVar(value=parent.controller.preferences.get('book_location_mode', 'source'))
-        ttk.Radiobutton(location_details, text='与原 Excel 放在同一目录（默认）', variable=self.book_location_mode,
+        ttk.Radiobutton(body, text='与原 Excel 放在同一目录（默认）', variable=self.book_location_mode,
             value='source', command=self._save_book_location).pack(anchor='w', pady=(6, 0))
-        ttk.Radiobutton(location_details, text='统一保存到指定文件夹', variable=self.book_location_mode,
+        ttk.Radiobutton(body, text='统一保存到指定文件夹', variable=self.book_location_mode,
             value='fixed', command=self._save_book_location).pack(anchor='w')
-        location = ttk.Frame(location_details)
+        location = ttk.Frame(body)
         location.pack(fill='x', pady=4)
         self.book_folder_label = tk.StringVar(value=str(parent.controller.book_folder))
         ttk.Label(location, textvariable=self.book_folder_label, wraplength=410, style='Hint.TLabel').pack(side='left', fill='x', expand=True)
         ttk.Button(location, text='选择文件夹…', command=self._choose_book_folder).pack(side='right')
-        ttk.Label(location_details, text='多文件导入时以第一个文件的目录为准；同名账套自动加序号。', style='Hint.TLabel').pack(anchor='w')
+        ttk.Label(body, text='多文件导入时以第一个文件的目录为准；同名账套自动加序号。', style='Hint.TLabel').pack(anchor='w')
         shortcut_host = ttk.Frame(tabs, padding=16)
         tabs.add(shortcut_host, text='快捷键')
         ttk.Label(shortcut_host, text='凭证操作快捷键', style='Title.TLabel').pack(anchor='w')
@@ -2247,7 +2238,6 @@ class App(AccountLinks, Workspace, tk.Toplevel):
         self.review_windows: set[tk.Toplevel] = set()
         self._sidebar_expanded = controller.preferences.get("sidebar_expanded", True) is not False
         self._sidebar_mode = None
-        self._sidebar_visible = False
         self.by_voucher = False
         self._show_sidebar_with_calculator = False
         self.note_hub = NoteHub(self)
@@ -2305,13 +2295,14 @@ class App(AccountLinks, Workspace, tk.Toplevel):
         for name in ("expand", "collapse"):
             self.sidebar_icons[name] = navigation_icon(self, name)
         self.sidebar_toggle = ttk.Button(toolbar, compound="image", width=0, command=self._toggle_sidebar)
-        self._task_bar(toolbar)
+        self.sidebar_toggle.pack(side="left", padx=(0, 6))
         self.navigation_tooltip.attach(self.sidebar_toggle, lambda: self.sidebar_toggle.cget("text"))
         self.page_title = tk.StringVar(value="开始核查")
         self.page_menu = ttk.Label(toolbar, textvariable=self.page_title, style="Intro.TLabel")
-
+        self.page_menu.pack(side="left")
+        self.integrity_button = ttk.Button(toolbar, command=self.inspect_integrity, width=0, style='Ghost.TButton')
         self.import_cta = RoundedButton(toolbar, text="导入表格", command=self.import_file, variant="primary")
-
+        self.import_cta.pack(side="right")
         self.book_name.trace_add("write", lambda *_: self.sidebar_footer_label.configure(text=self.book_name.get()))
         self.sidebar_footer_label.configure(text=self.book_name.get(), wraplength=148)
         self.navigation_tooltip.attach(self.sidebar_footer_label, self.book_name.get)
@@ -2397,9 +2388,6 @@ class App(AccountLinks, Workspace, tk.Toplevel):
         summary_more = ttk.Menubutton(balance_actions, text="更多", width=0)
         summary_more.pack(side="right")
         summary_menu = tk.Menu(summary_more, tearoff=False)
-        summary_menu.add_command(label="查看明细账", command=lambda: self.select_page("entries"))
-        summary_menu.add_command(label="查看财务报表", command=lambda: self.select_page("reports"))
-        summary_menu.add_separator()
         summary_menu.add_command(label="选择显示列…", command=lambda: self._open_columns(self, "balance"))
         summary_more.configure(menu=summary_menu)
         self.summary_view = tree(frames[0], VIEW_COLUMNS["balance"])
@@ -2420,8 +2408,6 @@ class App(AccountLinks, Workspace, tk.Toplevel):
         self.detail_controls.columnconfigure(1, weight=1)
         self.detail_scope_wrap = ttk.Frame(self.detail_controls)
         self.link_back = ttk.Button(self.detail_scope_wrap, style='Ghost.TButton', width=0, command=self.return_to_source)
-        self.link_back.pack(side='left', padx=(0,4))
-        self.link_back.pack_forget()
         self.detail_scope_wrap.grid(row=0, column=0, sticky="w")
         self.detail_accounts_toggle = ttk.Button(self.detail_scope_wrap, text="显示科目树 ▸", width=0,
                                                 style="Ghost.TButton", command=self.toggle_detail_accounts)
@@ -2436,7 +2422,7 @@ class App(AccountLinks, Workspace, tk.Toplevel):
         self.detail_search_wrap = ttk.Frame(self.detail_controls)
         self.detail_search_wrap.grid(row=0, column=1, sticky='ew', padx=(4, 8))
         self.detail_search_wrap.columnconfigure(1, weight=1)
-        ttk.Label(self.detail_search_wrap, text='搜索', style='Hint.TLabel').grid(row=0, column=0, padx=(0, 4))
+        ttk.Label(self.detail_search_wrap, text='全文', style='Hint.TLabel').grid(row=0, column=0, padx=(0, 4))
         self.detail_search_entry = ttk.Entry(self.detail_search_wrap, textvariable=self.search, width=12)
         self.detail_search_entry.grid(row=0, column=1, sticky='ew')
         self.detail_search_entry.bind('<Return>', lambda _event: self.submit_detail_search())
@@ -2445,10 +2431,10 @@ class App(AccountLinks, Workspace, tk.Toplevel):
                                               command=self.clear_detail_search)
         self.search_submit = ttk.Button(self.detail_search_wrap, text="查找", width=6,
                                         command=self.submit_detail_search)
-
+        self.search_submit.grid(row=0, column=2)
         self.navigation_tooltip.attach(self.search_submit, lambda: "按回车或点击查找，应用当前输入")
         self.search.trace_add("write", lambda *_: self._search_pending())
-
+        self.detail_search_clear.grid(row=0, column=3, padx=(2, 0))
         self.navigation_tooltip.attach(self.detail_search_entry,
             lambda: '搜索摘要、凭证号、科目、往来单位、辅助核算；Enter 执行')
         self.detail_actions = ttk.Frame(self.detail_controls)
@@ -2456,7 +2442,15 @@ class App(AccountLinks, Workspace, tk.Toplevel):
         self.detail_more = ttk.Menubutton(self.detail_actions, text="更多", width=0)
         self.detail_more.pack(side="right")
         detail_menu = tk.Menu(self.detail_more, tearoff=False)
-        self._more_actions(detail_menu)
+        detail_menu.add_command(label="取消科目限制", command=self.show_all_entries)
+        detail_menu.add_command(label="清空搜索和列条件", command=self.clear_filter)
+        detail_menu.add_separator()
+        detail_menu.add_command(label="选择显示列…", command=lambda: self._open_columns(self, "detail"))
+        detail_menu.add_command(label="导出当前明细 CSV…", command=self.export_csv)
+        detail_menu.add_command(label="恢复日期顺序", command=self.reset_detail_sort)
+        detail_menu.add_command(label="导出所选凭证完整分录 CSV…", command=lambda: self.export_csv(selected=True))
+        detail_menu.add_command(label="AI 抽查当前范围…", command=self.begin_review)
+        detail_menu.add_command(label="复制所选凭证给 Agent…", command=self.copy_agent_query)
         self.detail_more.configure(menu=detail_menu)
         self.detail_mark = ttk.Button(self.detail_actions, text="关注", width=0,
                                       command=self.mark_selected_entry, state="disabled")
@@ -2473,13 +2467,11 @@ class App(AccountLinks, Workspace, tk.Toplevel):
         self.detail_body = ttk.Panedwindow(frames[1], orient="horizontal")
         self.detail_body.pack(fill="both", expand=True)
         self.detail_body.bind("<Configure>", self._fit_detail_account_pane)
-        self.detail_accounts_visible = False
         self.detail_accounts = AccountNavigation(self.detail_body, self._choose_detail_account)
         self.detail_table = ttk.Frame(self.detail_body)
         self.detail_body.add(self.detail_table, weight=1)
         self.detail_view = tree(self.detail_table, VIEW_COLUMNS["detail"])
         self._fit_date_column()
-        self.detail_view.bind('<Configure>', self._fit_reading_columns, add='+')
         self.detail_filter_images = (filter_arrow(self.detail_view), filter_arrow(self.detail_view, active=True))
         self.detail_heading_menu = tk.Menu(self.detail_view, tearoff=False)
         self.detail_restore_menu = tk.Menu(self.detail_heading_menu, tearoff=False)
@@ -2501,18 +2493,16 @@ class App(AccountLinks, Workspace, tk.Toplevel):
                                       command=lambda: self.change_detail_page(1), state="disabled")
         self.detail_next.pack(side="left")
         self.detail_help = ttk.Button(self.detail_bottom, text='?', width=3, style='Ghost.TButton')
-
+        self.detail_help.grid(row=0, column=3, sticky='e', padx=(3, 0))
         self.navigation_tooltip.attach(self.detail_help, lambda: self.detail_tools.selection_hint)
         self.detail_help.configure(command=lambda: self.detail_selection.show_feedback(self.detail_tools.selection_hint))
         self.detail_join = self.workbench.join_control(self.detail_actions, lambda: self.detail_selection.action_keys())
-
+        self.detail_join.pack(side="right", padx=4)
         self.detail_join.bind("<Configure>", self._resize_detail_controls)
-        self.detail_calc = ttk.Button(self.detail_actions, text="计算器", width=0, command=self.detail_tools.toggle)
-        self.detail_selection.set_batch(False)
+        self.detail_mark.pack(side="right")
 
         self._register_column_view("detail", self.detail_view)
         self.detail_view.bind("<Double-1>", self.open_voucher)
-        self.detail_view.bind("<ButtonPress-1>", lambda _: self._cancel_link(), add="+")
         self.detail_view.bind("<Return>", self.open_voucher)
         self.detail_view.bind("<<TreeviewSelect>>", self._update_detail_mark, add="+")
         self._update_detail_headings()
@@ -2583,21 +2573,23 @@ class App(AccountLinks, Workspace, tk.Toplevel):
         mark_actions.grid(row=0, column=1, sticky='e')
         mark_top.bind('<Configure>', lambda _event: self._flow_bar(mark_top, mark_search_row, mark_actions))
         self.mark_note_toggle = ttk.Button(mark_actions, text='编辑备注 ▸', style="Ghost.TButton", command=self.toggle_mark_note)
-
+        self.mark_note_toggle.pack(side='left', padx=(8, 0))
         self.mark_join = self.workbench.join_control(mark_actions, lambda: self.mark_selection.action_keys())
-
+        self.mark_join.pack(side='right', padx=4)
         self.mark_join.bind('<Configure>', lambda _: self._flow_bar(mark_top, mark_search_row, mark_actions))
         mark_more = ttk.Menubutton(mark_actions, text='更多', width=0)
         mark_more.pack(side='right')
-        self.mark_menu = mark_menu = tk.Menu(mark_more, tearoff=False)
-        mark_menu.add_command(label='批量选择', command=self.toggle_mark_batch)
-        mark_menu.add_separator()
+        mark_menu = tk.Menu(mark_more, tearoff=False)
         mark_menu.add_command(label='取消关注，保留备注', command=self.remove_selected_mark)
         mark_menu.add_command(label='取消关注并删除备注…', command=lambda: self.remove_selected_mark(delete_notes=True))
         mark_menu.add_command(label='确认所选变更凭证…', command=self.confirm_selected_mark)
         mark_menu.add_separator()
         mark_menu.add_command(label='更新关注凭证 MD', command=self.export_marks)
         mark_menu.add_command(label='另存为 MD…', command=lambda: self.export_marks(as_new=True))
+        mark_menu.add_separator()
+        mark_menu.add_command(label='导出内部核查底稿…', command=self.export_workpaper)
+        mark_menu.add_command(label='复制内部底稿', command=lambda: self.export_workpaper(copy=True))
+        mark_menu.add_command(label='对外补充材料清单…', command=lambda: self.export_workpaper(external=True))
         mark_more.configure(menu=mark_menu)
         self.mark_view = tree(frames[6], [("date", "日期", 100), ("voucher", "凭证号", 105), ("summary", "摘要", 250), ("amount", "单边合计", 150), ("accounts", "涉及科目", 210), ("note", "备注摘要", 220), ("status", "复核状态", 150)])
         self.mark_tools = TableTools(self.mark_view, set(), show_stats=False)
@@ -2606,7 +2598,6 @@ class App(AccountLinks, Workspace, tk.Toplevel):
         self.mark_tools.menu.add_command(label='取消所选关注…', command=self.remove_selected_mark)
         CellTooltip(self.mark_view)
         selection_bar(frames[6], self.mark_selection)
-        self.mark_selection.set_batch(False)
         self.mark_view.bind("<<TreeviewSelect>>", self._load_selected_mark, add='+')
         self.mark_view.bind("<Double-1>", self.open_selected_mark_voucher)
         self.mark_view.bind("<Return>", self.open_selected_mark_voucher)
@@ -2654,9 +2645,9 @@ class App(AccountLinks, Workspace, tk.Toplevel):
         ttk.Label(welcome_body, text=hint, style="Hint.TLabel").pack(pady=(0, 28))
         actions = ttk.Frame(welcome_body)
         actions.pack()
-        self.welcome_import = RoundedButton(actions, text="导入账簿", variant="primary", command=self.import_file)
+        self.welcome_import = RoundedButton(actions, text="导入 Excel / CSV", variant="primary", command=self.import_file)
         self.welcome_import.pack(side="left", padx=5)
-        RoundedButton(actions, text="打开账套", variant="secondary", command=self.open_book).pack(side="left", padx=5)
+        RoundedButton(actions, text="打开已有账套", variant="secondary", command=self.open_book).pack(side="left", padx=5)
         ttk.Label(welcome_body, text="默认在本机处理  ·  保留原表", style="Hint.TLabel").pack(pady=(22, 0))
         self.bind("<Configure>", self._resize_workspace, add="+")
         self.after_idle(self._resize_workspace)
@@ -2758,7 +2749,7 @@ class App(AccountLinks, Workspace, tk.Toplevel):
         menu.add_separator()
         menu.add_command(label='退出当前账套', command=self.close_book)
         try:
-            menu.tk_popup(self.book_picker.winfo_rootx(), self.book_picker.winfo_rooty() + self.book_picker.winfo_height())
+            menu.tk_popup(self.book_button.winfo_rootx() + self.book_button.winfo_width(), self.book_button.winfo_rooty())
         finally:
             menu.grab_release()
 
@@ -2772,14 +2763,17 @@ class App(AccountLinks, Workspace, tk.Toplevel):
         self.page_title.set(self.page_names[index] if self.store else "开始核查")
         for page, button in enumerate(self.nav_buttons):
             button.state(["selected" if page == index else "!selected"])
-        self._cancel_link()
         self._resize_workspace()
         self.workbench.page_changed()
-        if not self.store or self.current_page() in ('entries', 'marks'):
+        if self.current_page() in ('entries', 'marks'):
             self.status_bar.pack_forget()
         elif not self.status_bar.winfo_manager():
             self.status_bar.pack(fill='x')
-        self._sync_tasks()
+        self.import_cta.configure(variant='secondary' if self.store else 'primary')
+        if self.welcome.winfo_manager():
+            self.import_cta.pack_forget()
+        elif not self.import_cta.winfo_manager():
+            self.import_cta.pack(side='right')
         if self.current_page() == "review":
             self.review_panel.refresh()
 
@@ -2826,7 +2820,11 @@ class App(AccountLinks, Workspace, tk.Toplevel):
         self._resize_workspace()
 
     def _toggle_sidebar(self) -> None:
-        self._sidebar_visible = not self._sidebar_visible
+        narrow = self.winfo_width() < 960
+        self._sidebar_expanded = not (self._sidebar_mode == 'text')
+        self._sidebar_narrow_override = narrow and self._sidebar_expanded
+        self.controller.preferences['sidebar_expanded'] = self._sidebar_expanded
+        self.controller._save_preferences()
         self._resize_workspace()
 
     def busy_start(self, label: str | None = None) -> None:
@@ -2866,10 +2864,9 @@ class App(AccountLinks, Workspace, tk.Toplevel):
         state = ' · 独立显示' if detached and self.workbench.issues_visible else ''
         text = '问题工作台' + (f'  {count}' if count else '') + state
         self.workbench_button.configure(text=text)
-        issues_open = self._issues_open()
+        issues_open = ((detached and self.workbench.window.state() != 'withdrawn') or
+                       (not detached and self.workbench.visible and self.workbench.mode == 'issues'))
         self.workbench_button.state(['selected'] if issues_open else ['!selected'])
-        if hasattr(self, 'record_menu') and self.current_page() == 'marks':
-            self.record_menu.configure(text='核查问题' if issues_open else '已关注')
 
     def _sidebar_button(self, parent, title, icon, command, *, padx=9, side=None, expand=False, tool=False):
         image = self.sidebar_icons[icon] = navigation_icon(self, icon)
@@ -2916,7 +2913,7 @@ class App(AccountLinks, Workspace, tk.Toplevel):
             self._compact_toolbar = compact
             self.main_toolbar.configure(padding=(12, 4) if compact else (16, 15))
             self.content.pack_configure(pady=(2, 0) if compact else (12, 0))
-        hidden = not self._sidebar_visible or not self.store
+        hidden = False
         narrow = self.winfo_width() < 960
         if not narrow:
             self._sidebar_narrow_override = False
@@ -3125,6 +3122,8 @@ class App(AccountLinks, Workspace, tk.Toplevel):
         self.controller.book_windows.pop(self.store.path.resolve(), None)
         self.store.close()
         self.store = None
+        self._reset_links()
+        self.refresh_integrity()
         self.detail_accounts.reset()
         self.note_hub.unbind(self.mark_note)
         self.workbench.reset()
@@ -3133,12 +3132,8 @@ class App(AccountLinks, Workspace, tk.Toplevel):
         self.balance_tools.clear()
         for tools in self.report_tools.values():
             tools.clear()
-        self.detail_selection.set_batch(False)
-        self.detail_menu.entryconfigure(1, label="批量选择")
         self.detail_selection.set_scope(None)
         self.mark_selection.set_scope(None)
-        self.mark_selection.set_batch(False)
-        self.mark_menu.entryconfigure(0, label='批量选择')
         self.account = None
         self.include_descendants = False
         self.account_label.set("全部科目")
@@ -3169,20 +3164,11 @@ class App(AccountLinks, Workspace, tk.Toplevel):
             messagebox.showerror("打开失败", str(exc), parent=self)
             return
         self.store = new_store
-        self._cancel_link()
-        self._history.clear()
-        self._browse_links.clear()
-        self._back_position = None
-        self._clear_report_link()
-        self._back_label()
+        self._reset_links()
         self.detail_accounts.reset()
         self.toggle_detail_accounts(self.store.setting("detail_account_tree", "hide") == "show", persist=False)
-        self.detail_selection.set_batch(False)
-        self.detail_menu.entryconfigure(1, label="批量选择")
         self.detail_selection.set_scope(None)
         self.mark_selection.set_scope(None)
-        self.mark_selection.set_batch(False)
-        self.mark_menu.entryconfigure(0, label='批量选择')
         self.workbench.reset()
         self.detail_offset = self.detail_total = 0
         self._checks_cache = None
@@ -3505,6 +3491,7 @@ class App(AccountLinks, Workspace, tk.Toplevel):
         if (self.account or self.detail_search or self.detail_conditions or any(self._period_bounds())):
             if not messagebox.askyesno("定位凭证", "目标分录不在当前显示范围内。清除科目和筛选，并按日期定位该分录？", parent=self):
                 return
+        self._clear_report_link()
         self.account = None
         self.include_descendants = False
         self.account_label.set("全部科目")
@@ -3569,11 +3556,6 @@ class App(AccountLinks, Workspace, tk.Toplevel):
     def _update_mark_actions(self):
         count = len(self.mark_selection.action_keys())
         self.mark_join.set_enabled(bool(count))
-        for widget, show in ((self.mark_join, count), (self.mark_note_toggle, count==1)):
-            if show and not widget.winfo_manager():
-                widget.pack(side='left', padx=4)
-            elif not show:
-                widget.pack_forget()
         self.mark_note_toggle.configure(state='normal' if count == 1 else 'disabled')
         if hasattr(self, 'mark_note'):
             if count != 1 and self.mark_note_frame.winfo_manager():
@@ -3610,10 +3592,6 @@ class App(AccountLinks, Workspace, tk.Toplevel):
 
     def _search_pending(self):
         pending = self.search.get().strip() != self.detail_search
-        if self.search.get():
-            self.detail_search_clear.grid(row=0, column=3, padx=(2, 0))
-        else:
-            self.detail_search_clear.grid_remove()
         self.search_submit.configure(text='↵ 查找' if pending else '查找', style='Accent.TButton' if pending else 'Ghost.TButton')
 
     def submit_detail_search(self) -> None:
@@ -3700,15 +3678,6 @@ class App(AccountLinks, Workspace, tk.Toplevel):
         self.refresh_details()
 
     def _refresh_scope_clear(self) -> None:
-        if getattr(self, "account", None) or getattr(self, "detail_accounts_visible", False) or getattr(self, "_history", []):
-            self.detail_scope_wrap.grid()
-        else:
-            self.detail_scope_wrap.grid_remove()
-        if getattr(self, "detail_accounts_visible", False):
-            if not self.detail_accounts_toggle.winfo_manager():
-                self.detail_accounts_toggle.pack(side="left", before=self.detail_scope, padx=4)
-        else:
-            self.detail_accounts_toggle.pack_forget()
         self.detail_scope_clear.configure(state="normal" if getattr(self, "account", None) else "disabled")
 
     def _update_detail_mark(self, _event=None):
@@ -3717,17 +3686,6 @@ class App(AccountLinks, Workspace, tk.Toplevel):
         self.detail_mark.configure(state=state, style='Accent.TButton' if count else 'TButton')
         if hasattr(self, 'detail_join'):
             self.detail_join.set_enabled(bool(count))
-        if hasattr(self, 'detail_calc'):
-            cells = self.detail_tools.selection_range()
-            money_only = bool(cells and cells[0] and cells[1] and set(cells[1]) <= MONEY_COLUMN_KEYS
-                              and not self.detail_selection.checked)
-            for widget, show in ((self.detail_mark, count and not money_only),
-                                 (self.detail_join, count and not money_only), (self.detail_calc, money_only)):
-                if show and not widget.winfo_manager():
-                    widget.pack(side="right", padx=3)
-                elif not show and widget.winfo_manager():
-                    widget.pack_forget()
-            self.detail_mark.configure(text=f"关注 {count} 张" if count > 1 else "关注")
 
     def reset_detail_sort(self) -> None:
         self.detail_sort = "date"
@@ -4049,25 +4007,22 @@ class App(AccountLinks, Workspace, tk.Toplevel):
 
     def _resize_detail_controls(self, event=None):
         width = self.detail_controls.winfo_width()
-        if width < 2:
+        if width <= 1:
             return
-        if self.account or self._history or self.detail_accounts_visible:
-            self.detail_scope_wrap.grid()
-            self.detail_scope.configure(wraplength=max(124, min(230, width // 4)))
-        else:
-            self.detail_scope_wrap.grid_remove()
-        needed = (self.detail_scope_wrap.winfo_reqwidth() if self.detail_scope_wrap.winfo_manager() else 0)
-        search = self.detail_search_wrap.winfo_reqwidth() + 16
-        if width < needed + search:
+        wrap = max(120, min(340, width // 2))
+        if int(self.detail_scope.cget('wraplength')) != wrap:
+            self.detail_scope.configure(wraplength=wrap)
+        search_width = self.detail_search_wrap.winfo_reqwidth() + 12
+        scope_width = self.detail_scope_wrap.winfo_reqwidth()
+        if width < scope_width + search_width + 12:
             self.detail_scope_wrap.grid_configure(columnspan=3)
             self.detail_search_wrap.grid_configure(row=1, column=0, columnspan=3)
-            self.detail_actions.grid_configure(row=2, column=0, columnspan=3, sticky='e', pady=(4,0))
+            self.detail_actions.grid_configure(row=2, column=0, columnspan=3, sticky="w", pady=(4, 0))
         else:
-            if needed:
-                self.detail_scope_wrap.grid_configure(columnspan=1)
+            self.detail_scope_wrap.grid_configure(columnspan=1)
             self.detail_search_wrap.grid_configure(row=0, column=1, columnspan=1)
-            self._flow_bar(self.detail_controls, self.detail_scope_wrap, self.detail_actions, column=2,
-                           between=search if needed else search - self.detail_scope_wrap.winfo_reqwidth())
+            self._flow_bar(self.detail_controls, self.detail_scope_wrap, self.detail_actions,
+                           column=2, between=search_width)
 
     def _detail_query_filters(self):
         period_start, period_end = self._period_bounds()
@@ -4075,20 +4030,6 @@ class App(AccountLinks, Workspace, tk.Toplevel):
         return dict(account=self.account, search=self.detail_search, conditions=conditions,
                     period_from=period_start, period_to=period_end, include_descendants=self.include_descendants,
                     sort_by=self.detail_sort, descending=self.detail_descending, by_voucher=self.by_voucher)
-
-    def _fit_reading_columns(self, event=None):
-        view = self.detail_view
-        if self.workbench.visible or view.winfo_width() < 200 or self._shown_detail_columns() != tuple(DEFAULT_COLUMNS['detail']):
-            return
-        font = self.controller.font_body
-        number = max(112, font.measure('9,999,999.00')+20)
-        width = view.winfo_width() - (40 if self.detail_selection.batch else 5)
-        sizes = dict(date=max(102, font.measure('2026-12-31')+18), voucher=max(86, font.measure('记-0001')+22),
-                     name=max(108, min(185, width//6)), debit=number, credit=number)
-        sizes['summary'] = max(135, width - sum(sizes.values()))
-        for key, value in sizes.items():
-            if view.column(key, 'width') != value:
-                view.column(key, width=value)
 
     def _fit_date_column(self):
         # Keep the day readable even after the workbench squeezes the ledger.
@@ -4176,8 +4117,6 @@ class App(AccountLinks, Workspace, tk.Toplevel):
             self.detail_paging.grid_forget()
         self.detail_prev.configure(state="normal" if offset else "disabled")
         self.detail_next.configure(state="normal" if offset + 500 < total else "disabled")
-        end = offset + len(rows_found)
-        shown = f"显示 {offset + 1}—{end} 条" if rows_found else "暂无匹配明细"
         filter_count = len(self.detail_conditions) + bool(self.detail_search) + self._has_detail_filter("period")
         stats = locate[1] if len(locate) > 1 else {}
         self.detail_stats = stats
@@ -4272,9 +4211,6 @@ class App(AccountLinks, Workspace, tk.Toplevel):
             self.detail_body.insert(0, self.detail_accounts, weight=0)
         elif not visible and shown:
             self.detail_body.forget(self.detail_accounts)
-        self.detail_accounts_visible = visible
-        self._refresh_scope_clear()
-        self._resize_detail_controls()
         self.detail_accounts_toggle.configure(text="隐藏科目树 ◂" if visible else "显示科目树 ▸")
         if persist and self.store:
             self.store.save_setting("detail_account_tree", "show" if visible else "hide")
@@ -4373,7 +4309,6 @@ class App(AccountLinks, Workspace, tk.Toplevel):
                 return 'break'
         if not self.store:
             return
-        self._cancel_link()
         reuse = replace_window is not None and replace_window.winfo_exists()
         if reuse:
             if not replace_window.note_draft.flush():
@@ -4476,8 +4411,8 @@ class App(AccountLinks, Workspace, tk.Toplevel):
         self.voucher_actions.attach(view, lambda _row: voucher_key(target))
         join = self.workbench.join_control(voucher_top, lambda: (dialog.voucher_key,))
         join.set_enabled(True)
-        display_menu.add_command(label="归入问题…", command=lambda: self.workbench.join_selected((dialog.voucher_key,)))
-        display_menu.add_command(label="计算器", command=dialog.cell_tools.toggle)
+        join.pack(side="right", padx=4)
+        ttk.Button(voucher_top, text="计算器", command=dialog.cell_tools.toggle).pack(side="right", padx=4)
         def copy_brief():
             dialog.clipboard_clear()
             dialog.clipboard_append("\n".join(
@@ -4530,11 +4465,7 @@ class App(AccountLinks, Workspace, tk.Toplevel):
         def update_status(mark):
             changed = mark and mark_status(lines, mark) == '内容变化'
             status_text.set('内容有变 · 待复核' if changed else '已关注' if mark else '未关注')
-            attention_button.configure(text='取消关注' if mark else '关注', style='Ghost.TButton' if mark else 'Accent.TButton')
-            if mark:
-                join.pack(side="right", padx=4)
-            else:
-                join.pack_forget()
+            attention_button.configure(text='取消关注' if mark else '关注')
         update_status(existing_mark)
         ttk.Label(note_area, text="输入备注会自动关注并保存到当前账套。", style="Hint.TLabel").pack(anchor="w", pady=(2, 5))
         editor = tk.Text(note_area, height=4, wrap="word", undo=True, background=theme.SURFACE, relief="solid", borderwidth=1,

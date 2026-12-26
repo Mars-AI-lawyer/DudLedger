@@ -29,6 +29,8 @@ def clean_label(text):
     text = re.sub(r'\s+', '', text or '')
     text = re.sub(r'^(?:[（(][一二三四五六七八九十百\d]+[）)]|[一二三四五六七八九十百\d]+[、.．：:])', '', text)
     text = re.sub(r'^(?:其中|加|减)[：:]', '', text)
+    if text in ('实收资本(股本)', '实收资本（股本）', '股本(实收资本)', '股本（实收资本）'):
+        return '实收资本'
     return re.sub(r'[（(](?:损失|亏损|净亏损|净损失|减少|或股本|或实收资本).*?[）)]$', '', text)
 
 
@@ -60,13 +62,11 @@ def resolve_accounts(store, kind, source_id, row_no, side, title):
 class AccountLinks:
     def _bind_links(self):
         self._history = []
-        self._pending_account = None
         self._browse_links = {}
         self.balance_tools.link_action = lambda row, col: self._account_click('accounts', row, col)
-        self.detail_tools.link_action = lambda row, col: self._account_click('entries', row, col)
         for kind, tools in self.report_tools.items():
             tools.link_action = lambda row, col, k=kind: self._account_click(k, row, col)
-        for tools in (self.balance_tools, self.detail_tools, *self.report_tools.values()):
+        for tools in (self.balance_tools, *self.report_tools.values()):
             view = tools.view
             def hover(event, v=view):
                 display = v.identify_column(event.x)
@@ -80,29 +80,19 @@ class AccountLinks:
                     v.configure(cursor=cursor)
             view.bind('<Motion>', hover, add='+')
 
-    def _cancel_link(self):
-        if self._pending_account is not None:
-            self.after_cancel(self._pending_account)
-            self._pending_account = None
+    def _reset_links(self):
+        self._history.clear()
+        self._browse_links.clear()
+        self._back_position = None
+        self._clear_report_link()
+        self._back_label()
 
     def _account_click(self, page, row, column):
-        self._cancel_link()
         if not self.store:
             return
         if page == 'accounts' and column in ('code', 'name'):
             values = self.summary_view.item(row, 'values')
             self._follow_accounts(page, row, [row], f'{values[0]} {values[1]}'.strip())
-        elif page == 'entries' and column in ('code','name'):
-            # Give the normal double-click voucher reader precedence.
-            record = self.detail_row_records.get(row)
-            if not record or self.detail_selection.batch or self.account == record['account_key']:
-                return
-            book = self.store
-            def follow():
-                self._pending_account = None
-                if self.store is book and self.current_page() == page and self.detail_row_records.get(row) is record:
-                    self._follow_accounts(page, row, [record['account_key']], f"{record['code']} {record['name']}".strip())
-            self._pending_account = self.after(420, follow)
         elif page in self.report_views and column in ('left_item','right_item'):
             title = self.report_views[page].set(row, column).strip()
             if not title:
@@ -152,21 +142,24 @@ class AccountLinks:
     def _follow_accounts(self, page, row, keys, title, report=None):
         if not keys:
             return
+        if not self.store.db.execute('SELECT 1 FROM entries LIMIT 1').fetchone():
+            messagebox.showinfo('还没有明细账', '请先从账套菜单追加同一主体的序时账或明细账。', parent=self)
+            return
         previous_report = getattr(self, '_linked_report', None)
         self._clear_report_link()
         if report:
             self._set_report_link(*report)
         if page != 'reports' or self.current_page() == 'reports':
-            view = {'entries':self.detail_view,'accounts':self.summary_view}.get(page) or self.report_views[self.report_kind.get()]
-            self._history.append(dict(page=page, row=row, view=view, kind=self.report_kind.get(), report=previous_report,
+            view = self.summary_view if page == 'accounts' else self.report_views[self.report_kind.get()]
+            source = self.report_source[self.report_kind.get()] if page == 'reports' else self.balance_source
+            self._history.append(dict(source=source.get(), page=page, row=row, view=view, kind=self.report_kind.get(), report=previous_report,
                 account=self.account, title=self.account_label.get(), descendants=self.include_descendants,
                 search=self.search.get(), submitted=self.detail_search, conditions=self.detail_conditions.copy(),
                 start=self.period_from.get(), end=self.period_to.get(), offset=self.detail_offset,
-                by_voucher=self.by_voucher, checked=set(self.detail_selection.checked), batch=self.detail_selection.batch,
+                by_voucher=self.by_voucher, checked=set(self.detail_selection.checked),
                 sort=self.detail_sort, desc=self.detail_descending, x=view.xview()[0], y=view.yview()[0]))
             self._history = self._history[-12:]
-        if self.detail_selection.batch:
-            self.toggle_batch()
+        self.detail_selection.clear()
         self.account = keys[0] if len(keys) == 1 else list(keys)
         self.include_descendants = any(k.startswith('C:') for k in keys)
         subtitle = ' · 含下级' if self.include_descendants else ''
@@ -182,12 +175,11 @@ class AccountLinks:
             self.link_back.pack_forget()
         else:
             item = self._history[-1]
-            name = {'accounts':'余额表','reports':self.report_labels[item['kind']], 'entries':'原明细'}[item['page']]
+            name = '余额表' if item['page'] == 'accounts' else self.report_labels[item['kind']]
             self.link_back.configure(text='‹ 返回' + name)
             self.link_back.pack(side='left', before=self.detail_scope, padx=(0,5))
 
     def return_to_source(self):
-        self._cancel_link()
         self._clear_report_link()
         if not self._history:
             return
@@ -207,11 +199,16 @@ class AccountLinks:
         self.detail_sort, self.detail_descending = origin['sort'],origin['desc']
         self._detail_scope = json.dumps(self._detail_query_filters(),sort_keys=True)
         self.detail_offset = origin['offset']
-        self.detail_selection.set_batch(origin['batch'])
-        self.detail_menu.entryconfigure(1, label='结束批量选择' if origin['batch'] else '批量选择')
         if origin['page'] == 'reports':
-            self.report_kind.set(origin['kind'])
+            kind = origin['kind']
+            self.report_kind.set(kind)
+            if origin['source'] != self.report_source[kind].get() and origin['source'] in self.report_options[kind]:
+                self.report_source[kind].set(origin['source'])
+                self.refresh_report(kind)
             self.switch_report()
+        elif origin['source'] != self.balance_source.get() and origin['source'] in self.balance_options:
+            self.balance_source.set(origin['source'])
+            self.refresh_summary()
         self._back_position = origin
         self.select_page(origin['page'])
         self.refresh_details()
@@ -221,6 +218,7 @@ class AccountLinks:
         if not state:
             return
         self._back_position = None
+        self.detail_selection.checked.clear()
         self.detail_selection.checked.update(state['checked'])
         self.detail_selection.refresh()
         view, row = state['view'], state['row']

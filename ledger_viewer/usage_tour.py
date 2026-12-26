@@ -10,11 +10,11 @@ from .widgets import RoundedButton, _rounded_points
 
 STEPS = (
     ('导入账簿', '选 Excel 或 CSV，先在本机看三行样例，再确认导入。只有主动选择 AI 并确认才会发送样本。', 'import', None),
-    ('单击科目看明细', '在更多中切换到科目余额表或报表。单击科目名称查看相关明细，再点返回可回到原行。', 'accounts', 'entries'),
+    ('单击科目看明细', '在侧栏打开科目总览或财务报表。单击科目名称查看相关明细，再点返回可回到原行。', 'accounts', 'accounts'),
     ('双击分录看凭证', '输入姓名、摘要或凭证号后按回车。双击一行看凭证，写备注会自动关注。', 'entries', 'entries'),
-    ('核查记录', '在已关注、核查问题和 AI 线索间切换。问题记录可填写需补材料，分别导出内部底稿和对外清单。', 'issues', 'marks'),
-    ('按范围抽查', '查账页选择更多 → AI 抽查，沿用勾选或搜索范围。确认张数、附加资料和服务商后才会发送。', 'review', 'entries'),
-    ('需要时再配置', '从更多进入设置。日常查账无需密钥，可在 AI 服务中将本账套限制为仅本机。', 'settings', 'entries'),
+    ('核查记录', '从侧栏打开关注凭证或问题工作台。问题记录可填写需补材料，分别导出内部底稿和对外清单。', 'issues', None),
+    ('按范围抽查', '明细账选择更多 → AI 抽查当前范围，沿用勾选或搜索范围。确认张数、附加资料和服务商后才会发送。', 'review', 'review'),
+    ('需要时再配置', '从侧栏进入设置。日常查账无需密钥，可在 AI 服务中将本账套限制为仅本机。', 'settings', None),
 )
 
 
@@ -234,9 +234,9 @@ class UsageTour:
         if self.owner.store and page:
             self.owner.select_page(page)
         self.target = (self.owner.welcome_import if not self.owner.store else
-                       {'import': self.owner.book_picker, 'accounts': self.owner.detail_more,
-                        'entries': self.owner.detail_search_entry, 'issues': self.owner.task_buttons['marks'],
-                        'review': self.owner.detail_more, 'settings': self.owner.detail_more}[target])
+                       {'import': self.owner.import_cta, 'accounts': self.owner.nav_buttons[0],
+                        'entries': self.owner.detail_search_entry, 'issues': self.owner.workbench_button,
+                        'review': self.owner.nav_buttons[4], 'settings': self.owner.settings_button}[target])
         self.title.set(title)
         self.description.set(description)
         self.progress.set(f'{index + 1} / {len(STEPS)}')

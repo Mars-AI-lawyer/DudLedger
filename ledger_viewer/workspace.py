@@ -1,10 +1,9 @@
-"""Two task tabs over the existing account, voucher and review views."""
+"""Ledger checks, scoped searches, review and export actions."""
 from __future__ import annotations
 
 from pathlib import Path
 import sqlite3
-import tkinter as tk
-from tkinter import filedialog, messagebox, ttk
+from tkinter import filedialog, messagebox
 
 from . import ledger_integrity as integrity, workpapers
 from .agent_query import handoff
@@ -13,78 +12,10 @@ from .voucher_summary import summaries_for_keys
 
 
 class Workspace:
-    def _task_bar(self, toolbar):
-        self.book_picker = ttk.Button(toolbar, text='账套 ▾', style='Ghost.TButton',
-                                      width=0, command=self.open_book_menu)
-        self.book_picker.pack(side='left', padx=(0, 12))
-        self.task_buttons = {}
-        self.navigation_tooltip.attach(self.book_picker, lambda: '账套 · 追加导入、备份和核对')
-        self.task = tk.StringVar(value='查账')
-        for label, page in [('查账', 'entries'), ('核查记录', 'marks')]:
-            button = ttk.Radiobutton(toolbar, text=label, value=label, variable=self.task,
-                style='Segment.TRadiobutton', command=lambda p=page: self._choose_task(p))
-            button.pack(side='left', padx=2)
-            self.task_buttons[page] = button
-        self.record_menu = ttk.Menubutton(toolbar, text='已关注', width=0)
-        choices = tk.Menu(self.record_menu, tearoff=False)
-        for label, page in [('已关注', 'marks'), ('核查问题', 'issues'), ('AI 线索', 'review')]:
-            choices.add_command(label=label, command=lambda p=page: self._choose_task(p))
-        self.record_menu.configure(menu=choices)
-        self.export_menu = ttk.Menubutton(toolbar, text='导出', width=0)
-        menu = tk.Menu(self.export_menu, tearoff=False)
-        menu.add_command(label='内部核查底稿 · Markdown…', command=self.export_workpaper)
-        menu.add_command(label='复制内部底稿', command=lambda: self.export_workpaper(copy=True))
-        menu.add_command(label='对外补充材料清单 · Excel…', command=lambda: self.export_workpaper(external=True))
-        menu.add_command(label='关注凭证 · Markdown…', command=lambda: self.export_marks(as_new=True))
-        self.export_menu.configure(menu=menu)
-        self.integrity_button = ttk.Button(toolbar, command=self.inspect_integrity, width=0, style='Ghost.TButton')
-        self.book_name.trace_add('write', lambda *_: self._sync_tasks())
-
-    def _issues_open(self):
-        # A pending Tk map event must not reset the active task's label.
-        workbench = self.workbench
-        if getattr(workbench, 'detached', False):
-            return workbench.window.state() != 'withdrawn'
-        return workbench.visible and workbench.mode == 'issues'
-
-    def _sync_tasks(self):
-        active = self.current_page()
-        self.book_picker.configure(text=self.book_name.get() + ' ▾')
-        if not self.store:
-            self.main_toolbar.pack_forget()
-            return
-        if not self.main_toolbar.winfo_manager():
-            self.main_toolbar.pack(fill='x', before=self.workspace.winfo_children()[1])
-        records = active in ('marks', 'review')
-        self.task.set('核查记录' if records else '查账')
-        if records:
-            self.record_menu.configure(text='AI 线索' if active == 'review' else
-                                       '核查问题' if self._issues_open() else '已关注')
-            self.record_menu.pack(side='left', padx=10)
-            self.export_menu.pack(side='right')
-        else:
-            self.record_menu.pack_forget()
-            self.export_menu.pack_forget()
-
-    def _choose_task(self, page):
-        if not self.store:
-            return
-        if page == 'issues':
-            self.select_page('marks')
-            self.workbench.show()
-        else:
-            if self._issues_open() and not self.workbench.hide_issues():
-                self._sync_tasks()
-                return
-            self.select_page(page)
-            if page == 'marks':
-                self.refresh_marks()
-        self._sync_tasks()
-
     def show_book_home(self):
         kinds = {row['kind'] for row in self.store.sources()}
         if 'entry' in kinds:
-            self.select_page('accounts' if self.store.setting('home_view', 'detail') == 'summary' else 'entries')
+            self.select_page('accounts' if self.store.setting('home_view', 'summary') == 'summary' else 'entries')
         elif 'balance' in kinds:
             self.select_page('accounts')
         elif kinds:
@@ -92,39 +23,7 @@ class Workspace:
             self.switch_report()
             self.select_page('reports')
         else:
-            self.select_page('entries')
-
-    def _more_actions(self, menu):
-        tables = tk.Menu(menu, tearoff=False)
-        for title, page in [('明细账', 'entries'), ('科目总览（余额表）', 'accounts'), ('财务报表', 'reports')]:
-            tables.add_command(label=title, command=lambda p=page: self.select_page(p))
-        tables.add_separator()
-        tables.add_command(label='显示或收起科目树', command=self.toggle_detail_accounts)
-        tables.add_command(label='选择显示列…', command=lambda: self._open_columns(self, 'detail'))
-        tables.add_command(label='恢复日期顺序', command=self.reset_detail_sort)
-        menu.add_cascade(label='切换账表', menu=tables)
-        menu.add_command(label='批量选择', command=self.toggle_batch)
-        ai = tk.Menu(menu, tearoff=False)
-        ai.add_command(label='抽查当前范围…', command=self.begin_review)
-        ai.add_command(label='复制所选凭证给 Agent…', command=self.copy_agent_query)
-        menu.add_cascade(label='AI 抽查', menu=ai)
-        exports = tk.Menu(menu, tearoff=False)
-        exports.add_command(label='全部匹配分录 · CSV…', command=self.export_csv)
-        exports.add_command(label='所选凭证完整分录 · CSV…', command=lambda: self.export_csv(selected=True))
-        menu.add_cascade(label='导出', menu=exports)
-        menu.add_command(label='设置…', command=self.open_settings)
-        self.detail_menu = menu
-
-    def toggle_batch(self):
-        selection = self.detail_selection
-        selection.set_batch(not selection.batch)
-        self.detail_menu.entryconfigure(1, label='结束批量选择' if selection.batch else '批量选择')
-        self.table_fit.schedule()
-
-    def toggle_mark_batch(self):
-        selection = self.mark_selection
-        selection.set_batch(not selection.batch)
-        self.mark_menu.entryconfigure(0, label='结束批量选择' if selection.batch else '批量选择')
+            self.select_page('accounts')
 
     def expand_search(self):
         self.by_voucher = not self.by_voucher
