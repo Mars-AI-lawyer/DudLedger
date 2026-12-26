@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/readme-icon.png" alt="DudLedger 应用图标" width="96">
+  <img src="https://raw.githubusercontent.com/Mars-AI-lawyer/DudLedger/main/assets/readme-icon.png" alt="DudLedger 应用图标" width="96">
 </p>
 
 # DudLedger｜非诉律师尽调查账法宝
