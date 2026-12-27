@@ -80,11 +80,11 @@ DudLedger 的主要用途，就是让律师把这些表格导入后，像使用�
 
 ## 三、下载与说明书
 
-当前试用版本为 **0.3.0 Beta 4**。[仓库内图文说明书](docs/index.html)随源码提供。
+当前试用版本为 **0.3.0 Beta 5**。[仓库内图文说明书](docs/index.html)随源码提供。
 
-- **便携版**　[下载 macOS（Apple 芯片）和 Windows（x64）试用包](https://github.com/Mars-AI-lawyer/DudLedger/releases/tag/v0.3.0b4)。
+- **便携版**　[下载 macOS（Apple 芯片）和 Windows（x64）试用包](https://github.com/Mars-AI-lawyer/DudLedger/releases/tag/v0.3.0b5)。
 - **源码**　[下载源码 ZIP](https://github.com/Mars-AI-lawyer/DudLedger/archive/refs/heads/main.zip)。
-- **说明书**　[在线查看图文使用说明书](https://dudledger-manual.marshanzhen2026.chatgpt.site/) · [下载离线说明书](https://github.com/Mars-AI-lawyer/DudLedger/releases/download/v0.3.0b4/DudLedger-Manual.html)。
+- **说明书**　[在线查看图文使用说明书](https://dudledger-manual.marshanzhen2026.chatgpt.site/) · [下载离线说明书](https://github.com/Mars-AI-lawyer/DudLedger/releases/download/v0.3.0b5/DudLedger-Manual.html)。
 
 **便携包内容**　两个版本均附离线说明书和四份模拟 Excel。Windows x64 包另附可直接打开的模拟序时账账套。
 

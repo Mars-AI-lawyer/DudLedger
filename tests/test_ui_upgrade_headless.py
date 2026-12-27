@@ -78,11 +78,12 @@ class LedgerSearchAndNavigationTest(unittest.TestCase):
     def test_voucher_header_and_quick_mark_use_real_store(self):
         app = Mock(store=self.store, voucher_windows=set())
         app.note_hub = NoteHub(app)
-        app._detail_query_filters.return_value = {}
+        app._detail_query_filters.return_value = {'sort_by': 'voucher'}
         stack = self.enterContext(ExitStack())
         def stub(name, **options):
             return stack.enter_context(patch('ledger_viewer.ui.' + name, **options))
-        for name in ('ttk.Frame', 'ttk.Menubutton', 'tk.Menu', 'TableTools', 'center_window'):
+        stub('ttk.Frame').return_value.winfo_manager.return_value = ''
+        for name in ('ttk.Menubutton', 'tk.Menu', 'TableTools', 'center_window'):
             stub(name)
         labels, buttons = stub('ttk.Label'), stub('ttk.Button')
         stub('tk.StringVar', side_effect=Variable)
@@ -95,7 +96,11 @@ class LedgerSearchAndNavigationTest(unittest.TestCase):
         editor.delete.side_effect = lambda *_: setattr(editor.get, 'return_value', '')
         stub('tree').return_value.get_children.return_value = ()
         entry = self.store.entries()[0]['id']
+        with self.store.db:
+            self.store.db.execute("UPDATE entries SET entry_date='' WHERE id=? OR voucher_no='2'", (entry,))
+        app.open_voucher.side_effect = lambda *args, **kwargs: App.open_voucher(app, *args, **kwargs)
         App.open_voucher(app, entry_id=entry)
+        self.assertIn('凭证日期：2026-01-01', [call.kwargs.get('text') for call in labels.call_args_list])
         status = next(c.kwargs['textvariable'] for c in labels.call_args_list if 'textvariable' in c.kwargs)
         toggle = next(c.kwargs['command'] for c in buttons.call_args_list if 'text' not in c.kwargs)
         self.assertEqual(status.get(), '未关注')
@@ -120,6 +125,10 @@ class LedgerSearchAndNavigationTest(unittest.TestCase):
         with patch('ledger_viewer.ui.messagebox.askyesno', return_value=True):
             App.confirm_selected_mark(app)
         self.assertEqual(status.get(), '已关注')
+        for date in ('未注明', '2026-01-03'):
+            labels.reset_mock()
+            dialog.navigate_voucher('next')
+            self.assertIn(f'凭证日期：{date}', [call.kwargs.get('text') for call in labels.call_args_list])
 
     def test_source_ranges_preserve_gaps_and_sheet_boundaries(self):
         lines = [dict(original_path='/file.csv', sheet=sheet, row_no=row)

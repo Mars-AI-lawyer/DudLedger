@@ -4359,7 +4359,7 @@ class App(AccountLinks, Workspace, tk.Toplevel):
         dialog.minsize(620, 240)
         voucher_top = ttk.Frame(dialog, padding=(10, 8))
         voucher_top.pack(fill="x")
-        ttk.Label(voucher_top, text=f'{target["entry_date"]} · {target["voucher_type"]}{target["voucher_no"]}',
+        ttk.Label(voucher_top, text=f'{target["voucher_type"]}{target["voucher_no"]}' or '凭证',
                   style='Title.TLabel').pack(side="left")
         if navigation:
             ttk.Label(voucher_top, text=f'第 {navigation["position"]}/{navigation["total"]} 张', style='Hint.TLabel').pack(side='left', padx=(12, 0))
@@ -4371,6 +4371,8 @@ class App(AccountLinks, Workspace, tk.Toplevel):
         more.configure(menu=display_menu)
         context = ttk.Frame(dialog, padding=(12, 0, 12, 6))
         context.pack(fill='x')
+        dates = "、".join(dict.fromkeys(line["entry_date"] for line in lines if line["entry_date"])) or "未注明"
+        ttk.Label(context, text=f"凭证日期：{dates}").pack(side='left', padx=(0, 12))
         status_text = tk.StringVar()
         ttk.Label(context, textvariable=status_text, style='Hint.TLabel').pack(side='left')
         locations = source_locations(lines)
