@@ -31,22 +31,6 @@ def require(app):
         raise ValueError('请等待导入或保存完成')
 
 
-def menu(app):
-    popup = tk.Menu(app, tearoff=False)
-    for label, func in [
-        ('多方挂账', parties),
-        ('两表分析', statements),
-        ('导入逐户余额…', import_aux),
-        ('Agent 接力与待复核…', tasks),
-        ('复制 Agent 配置指令', setup),
-    ]:
-        popup.add_command(label=label, command=guard(app, lambda f=func: f(app)))
-    try:
-        popup.tk_popup(app.winfo_pointerx(), app.winfo_pointery())
-    finally:
-        popup.grab_release()
-
-
 def import_aux(app, path=None, *, follow=True):
     require(app)
     name = path or filedialog.askopenfilename(
@@ -304,83 +288,51 @@ def parties(app):
     refresh()
 
 
-def statements(app):
+def statements(app, source_id=None):
     require(app)
-    docs = statement_analysis(app.store)
+    docs = statement_analysis(app.store, source_id)
     if not docs:
-        if messagebox.askyesno('缺少报表', '请补导资产负债表或利润表，现在选择文件？', parent=app):
-            app.import_file()
-        return
-    win = window(app, '两表分析 · 按原表各列分别计算', '980x570')
-    tools = bar(win)
-    choice = ttk.Combobox(
-        tools,
-        values=[f'{app.report_labels[d["kind"]]} · {d["period"]} · {d["filename"]} / {d["sheet"]}' for d in docs],
-        width=54,
-        state='readonly',
+        raise ValueError('未找到当前报表，请重新选择')
+    doc = docs[0]
+    balance = doc['kind'] == 'balance_sheet'
+    title = app.report_labels[doc['kind']] + ' · 基础分析（仅供参考）'
+    win = window(app, title, '960x560')
+    heading = '   '.join([doc['company'] or '主体未注明', doc['period'], doc['unit']])
+    ttk.Label(bar(win), text=heading, style='Title.TLabel', wraplength=900).pack(anchor='w')
+    metrics = '\n'.join(
+        label + '    ' + '    '.join(f'{key}  {value}' for key, value in values.items())
+        for label, values in doc['metrics'].items()
     )
-    choice.current(0)
-    choice.pack(side='left')
-    info = tk.StringVar()
-    ttk.Label(bar(win), textvariable=info, wraplength=890).pack(side='left')
-    view = table(
-        win,
-        [
-            ('项目', 190),
-            ('原表金额（按列名）', 300),
-            ('期末减年初 / 上年末', 115),
-            ('变动率', 90),
-            ('原位置', 110),
-            ('映射', 110),
-        ],
-    )
-
-    def show(event=None):
-        d = docs[choice.current()]
-        metrics = '    '.join(
-            k + '  ' + '  '.join(f'{m} {v}' for m, v in data.items()) for k, data in d['metrics'].items()
-        )
-        info.set(
-            '   '.join([d['company'] or '主体未注明', d['period'], d['unit']])
-            + '\n'
-            + metrics
-            + '\n请核对单体或合并、币种及单位。双击回查发生额，包含结转分录，原表数不随筛选变化。'
-        )
-        view.delete(*view.get_children())
-        for i, line in enumerate(d['lines']):
-            amounts = '   '.join(k + ' ' + v for k, v in zip(line['labels'], line['amounts']) if v is not None)
-            view.insert(
-                '',
-                'end',
-                iid=str(i),
-                values=(
-                    line['title'],
-                    amounts,
-                    line.get('change', ''),
-                    line.get('rate', ''),
-                    ' / '.join(line['cells']),
-                    line['basis'],
-                ),
-            )
+    ttk.Label(bar(win), text=metrics or '缺少计算所需金额', wraplength=900).pack(anchor='w')
+    ttk.Label(bar(win), text=f"{doc['filename']} / {doc['sheet']} · 仅供参考，请核对期间、单位和合并范围。双击可查发生额，包含结转。",
+              wraplength=900).pack(anchor='w')
+    tools = bar(win, True)
+    columns = [('项目', 190), ('原表金额（按列名）', 300)]
+    if balance:
+        columns += [('期末减年初 / 上年末', 125), ('变动率', 85)]
+    view = table(win, columns + [('原位置', 95), ('映射', 100)])
+    for i, line in enumerate(doc['lines']):
+        amounts = '   '.join(k + ' ' + v for k, v in zip(line['labels'], line['amounts']) if v is not None)
+        values = [line['title'], amounts]
+        if balance:
+            values += [line.get('change', ''), line.get('rate', '')]
+        view.insert('', 'end', iid=str(i), values=values + [' / '.join(line['cells']), line['basis']])
 
     def drill(event=None):
         if not view.selection():
             return
-        d = docs[choice.current()]
-        line = d['lines'][int(view.selection()[0])]
+        line = doc['lines'][int(view.selection()[0])]
         win.destroy()
         host = app.workbench
         if host.show_statement():
-            doc = host.statement.docs[d['source_id']]
-            host.statement.choose(d['kind'], doc.period.key, d['source_id'])
-            host.statement.drill((d['kind'], d['source_id'], line['row_no'], line['side'], line['title']))
+            report = host.statement.docs[doc['source_id']]
+            host.statement.choose(doc['kind'], report.period.key, doc['source_id'])
+            host.statement.drill((doc['kind'], doc['source_id'], line['row_no'], line['side'], line['title']))
 
-    choice.bind('<<ComboboxSelected>>', show)
     action(tools, '查明细', drill)
     action(tools, '核对差额与映射', lambda: (win.destroy(), app.open_reconciliation()))
-    action(tools, '补导报表', lambda: (win.destroy(), app.import_file()))
     view.bind('<Double-1>', guard(win, drill))
-    show()
+    return win
 
 
 def compare(panel):

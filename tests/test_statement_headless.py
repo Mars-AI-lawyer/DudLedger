@@ -99,6 +99,57 @@ class StatementDesktopTest(unittest.TestCase):
         if self.errors:
             raise self.errors.pop()
 
+    def test_current_report_analysis_and_wheel_burst(self):
+        from tkinter import ttk
+        from ledger_viewer.group_analysis import statement_analysis
+
+        panel, paper = self.panel, self.paper
+        self.assertFalse(any(c.cget('text') == '分析' for c in self.app.statement_toggle.master.winfo_children()
+                             if isinstance(c, ttk.Button)))
+        paper.yview_moveto(0)
+        delta = -1 if paper.wheel_scroll.aqua else -12
+        with patch.object(paper, 'yview_scroll', wraps=paper.yview_scroll) as scroll:
+            for _ in range(30):
+                paper.wheel(SimpleNamespace(delta=delta))
+            self.layout()
+            scroll.assert_called_once_with(270 if paper.wheel_scroll.aqua else 180, 'units')
+            self.assertGreater(paper.yview()[0], 0)
+            self.assertEqual(paper.pinned[0], paper.canvasy(0))
+        view = self.app.detail_view
+        with patch.object(view, 'yview_scroll', wraps=view.yview_scroll) as scroll:
+            with patch.object(self.root, 'scroll_mode', 'gentle'):
+                for _ in range(25):
+                    view.wheel_scroll.tree_wheel(SimpleNamespace(delta=-1, state=0))
+                self.layout()
+            scroll.assert_called_once_with(25, 'units')
+
+        for kind, metric in [('balance_sheet', '资产负债率'), ('income_statement', '毛利率')]:
+            panel.kinds[kind].invoke()
+            self.layout()
+            with patch('ledger_viewer.analysis_ui.statement_analysis', wraps=statement_analysis) as analyze:
+                panel.analyze.invoke()
+                analyze.assert_called_once_with(self.app.store, panel.source_id)
+            win = self.app.grab_current()
+            self.assertIn('仅供参考', win.title())
+            self.assertIn(self.app.report_labels[kind], win.title())
+            labels = [c.cget('text') for child in win.winfo_children()
+                      for c in child.winfo_children() if isinstance(c, ttk.Label)]
+            expected = '29.42%' if kind == 'balance_sheet' else '38.00%'
+            self.assertTrue(any(metric in label and expected in label for label in labels), labels)
+            win.destroy()
+        paper.wheel_scroll.add(100)
+        panel.kinds['balance_sheet'].invoke()
+        self.assertIsNone(paper.wheel_scroll.job)
+        self.layout()
+        panel.source.invoke()
+        self.layout()
+        toolbar = self.app.report_combos['balance_sheet'].master
+        analyze = next(c for c in toolbar.winfo_children() if isinstance(c, ttk.Button) and c.cget('text') == '分析')
+        analyze.invoke()
+        win = self.app.grab_current()
+        self.assertIn('资产负债表', win.title())
+        win.destroy()
+
     def test_reading_layout_and_restore(self):
         panel, paper = self.panel, self.paper
         self.assertEqual(panel.doc.company, '虚拟商贸有限公司（演示数据）')

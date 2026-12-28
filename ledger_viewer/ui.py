@@ -30,6 +30,7 @@ from .detail_filters import EntryCondition, FILTER_COLUMNS
 from .shortcuts import VoucherShortcuts, configured_shortcuts, validate_shortcuts, SHORTCUT_LABELS, DEFAULT_SHORTCUTS, event_shortcut
 from .detail_filter_ui import DetailFilterDialog, filter_arrow, heading_column
 from .grid_lines import DashedGrid
+from .scrolling import WheelScroll
 from .importer import REPORT_KINDS, ImportSpec, classify_sheet, is_cashflow_sheet, file_hash, format_money, guess_header, guess_mapping, header_for_row, rows, sheet_names, text_value
 from .jev_mapping import delete_api_key, get_api_key, key_memory_only, save_api_key
 from .navigation import NavigationTooltip, navigation_icon
@@ -91,7 +92,7 @@ def copy_agent_task(dialog, items):
 VIEW_COLUMNS = {
     "balance": [("code", "科目编码", 125), ("name", "科目名称", 200), ("od", "期初借方", 115), ("oc", "期初贷方", 115), ("pd", "本期借方", 115), ("pc", "本期贷方", 115), ("yd", "本年累计借方", 125), ("yc", "本年累计贷方", 125), ("cd", "期末借方", 115), ("cc", "期末贷方", 115), ("n", "明细行数", 80)],
     "detail": [("marked", "关注", 55), ("date", "日期", 105), ("year", "年度", 70), ("period", "期间", 65), ("voucher", "凭证", 120), ("code", "科目编码", 110), ("name", "科目名称", 180), ("summary", "摘要", 250), ("counterparty", "往来单位", 145), ("related", "用户标注关联方", 145), ("aux", "核算维度", 145), ("currency", "币别", 80), ("original", "原币金额", 100), ("debit", "借方", 105), ("credit", "贷方", 105), ("maker", "制单人", 90), ("source", "来源行", 200)],
-    "voucher": [("code", "科目编码", 90), ("name", "科目名称", 125), ("summary", "摘要", 190), ("aux", "核算维度", 140), ("currency", "币别", 75), ("original", "原币金额", 100), ("debit", "借方", 90), ("credit", "贷方", 90), ("source", "来源行", 135)],
+    "voucher": [("code", "科目编码", 90), ("name", "科目名称", 125), ("summary", "摘要", 190), ("aux", "核算维度", 140), ("currency", "币别", 75), ("original", "原币金额", 100), ("debit", "借方", 90), ("credit", "贷方", 90), ("source", "来源行", 135), ("counterparty", "往来单位", 145)],
 }
 
 DEFAULT_COLUMNS = {
@@ -134,15 +135,20 @@ def tree(parent: tk.Widget, columns: list[tuple[str, str, int]]) -> ttk.Treeview
     ybar = ttk.Scrollbar(holder, orient="vertical", command=view.yview)
     xbar = ttk.Scrollbar(holder, orient="horizontal", command=view.xview)
     view.dashed_grid = DashedGrid(view)
+    view.wheel_scroll = WheelScroll(view)
     def on_y_scroll(first: str, last: str) -> None:
         ybar.set(first, last)
         view.dashed_grid.schedule_scroll()
-        if hasattr(view, "cell_tools"):
+        if hasattr(view, "cell_tooltip"):
+            view.cell_tooltip.hide()
+        if hasattr(view, "cell_tools") and view.cell_tools.anchor:
             view.cell_tools.schedule()
     def on_x_scroll(first: str, last: str) -> None:
         xbar.set(first, last)
         view.dashed_grid.schedule_scroll()
-        if hasattr(view, "cell_tools"):
+        if hasattr(view, "cell_tooltip"):
+            view.cell_tooltip.hide()
+        if hasattr(view, "cell_tools") and view.cell_tools.anchor:
             view.cell_tools.schedule()
     view.configure(yscrollcommand=on_y_scroll, xscrollcommand=on_x_scroll)
     view.grid(row=0, column=0, sticky="nsew")
@@ -154,17 +160,10 @@ def tree(parent: tk.Widget, columns: list[tuple[str, str, int]]) -> ttk.Treeview
         view.heading(key, text=label, anchor="e" if key in MONEY_COLUMN_KEYS else "w")
         view.column(key, width=width, minwidth=65, stretch=False, anchor="e" if key in MONEY_COLUMN_KEYS else "w")
     theme.configure_table_semantics(view)
-    def on_wheel(event: tk.Event) -> str | None:
-        owner = parent.winfo_toplevel()
-        controller = getattr(owner, "controller", None) or getattr(getattr(owner, "ledger_app", None), "controller", None)
-        mode = getattr(controller, "scroll_mode", "system")
-        if mode == "system" or not event.delta or event.state & 1:
-            return None
-        view.yview_scroll((-1 if event.delta > 0 else 1) * (1 if mode == "gentle" else 5), "units")
-        return "break"
-    view.bind("<MouseWheel>", on_wheel, add="+")
     owner = parent.winfo_toplevel()
     controller = getattr(owner, "controller", None) or getattr(getattr(owner, "ledger_app", None), "controller", None)
+    view.wheel_scroll.controller = controller
+    view.bind("<MouseWheel>", view.wheel_scroll.tree_wheel, add="+")
     if controller is not None:
         view.dashed_grid.set_enabled(controller.show_grid)
     return view
@@ -314,8 +313,6 @@ class SettingsDialog(tk.Toplevel):
         self.ai_step_heading = tk.StringVar(value='AI 服务与发送范围')
         connections = group_ui.bar(ai_tab)
         group_ui.action(connections, 'Agent 接入 · 复制配置指令', lambda: analysis_ui.setup(self))
-        for provider in ('元典','企查查'):
-            group_ui.action(connections, provider+'密钥', lambda name=provider: group_ui.configure(self,name))
         ttk.Label(ai_tab, textvariable=self.ai_step_heading, style='Title.TLabel').pack(anchor='w')
         ttk.Label(ai_tab, text='导入默认在本机完成。使用 AI 时先预览并确认。仅在明确允许切换时才会尝试另一家服务。',
                   wraplength=545, justify='left').pack(anchor='w', pady=5)
@@ -2384,8 +2381,6 @@ class App(AccountLinks, Workspace, tk.Toplevel):
         self.statement_toggle.pack(side='right')
         ttk.Button(toolbar, text='集团', width=0, style='Ghost.TButton',
                    command=group_ui.guard(self, self.toggle_group)).pack(side='right')
-        ttk.Button(toolbar, text='分析', width=0, style='Ghost.TButton',
-                   command=lambda: analysis_ui.menu(self)).pack(side='right')
         self.integrity_button = ttk.Button(toolbar, command=self.inspect_integrity, width=0, style='Ghost.TButton')
         self.import_cta = RoundedButton(toolbar, text="导入表格", command=self.import_file, variant="primary")
         self.import_cta.pack(side="right")
@@ -2620,6 +2615,9 @@ class App(AccountLinks, Workspace, tk.Toplevel):
             ttk.Label(top, text="报表来源", style="Hint.TLabel").pack(side="left")
             combo = ttk.Combobox(top, textvariable=self.report_source[kind], values=("无报表",), state="readonly", width=40)
             combo.pack(side="left", fill="x", expand=True, padx=8)
+            ttk.Button(top, text='分析', width=0, command=group_ui.guard(
+                self, lambda k=kind: self.analyze_report(self.report_options[k].get(self.report_source[k].get()))
+            )).pack(side='right')
             self.report_combos[kind] = combo
             combo.bind("<<ComboboxSelected>>", lambda _e, report_kind=kind: self.refresh_report(report_kind))
             info = tk.StringVar(value="尚未导入报表。")
@@ -2700,7 +2698,7 @@ class App(AccountLinks, Workspace, tk.Toplevel):
         self.mark_selection = VoucherSelection(self.mark_view, lambda row: self.mark_keys.get(row), self._update_mark_actions)
         self.voucher_actions.attach(self.mark_view, lambda row: self.mark_keys.get(row))
         self.mark_tools.menu.add_command(label='取消所选关注…', command=self.remove_selected_mark)
-        CellTooltip(self.mark_view)
+        self.mark_view.cell_tooltip = CellTooltip(self.mark_view)
         selection_bar(frames[6], self.mark_selection)
         self.mark_view.bind("<<TreeviewSelect>>", self._load_selected_mark, add='+')
         self.mark_view.bind("<Double-1>", self.open_selected_mark_voucher)
@@ -2716,7 +2714,7 @@ class App(AccountLinks, Workspace, tk.Toplevel):
         self.review_panel = ReviewPanel(frames[7], self)
         self.table_fit = WorkspaceTableFit(self, [self.summary_view, self.detail_view, *self.report_views.values(), self.mark_view])
         for view in (self.summary_view, self.detail_view, *self.report_views.values()):
-            CellTooltip(view)
+            view.cell_tooltip = CellTooltip(view)
         self.tabs.bind("<<NotebookTabChanged>>", self._page_changed)
         self.status_bar = ttk.Frame(self.workspace)
         self.status_bar.pack(fill="x")
@@ -2847,6 +2845,11 @@ class App(AccountLinks, Workspace, tk.Toplevel):
         if hasattr(self, 'report_tools'):
             self.workbench.page_changed()
 
+    def analyze_report(self, source_id):
+        if source_id is None:
+            raise ValueError('请先选择已导入的报表')
+        analysis_ui.statements(self, source_id)
+
     def toggle_group(self):
         if self.workbench.visible and self.workbench.mode == 'group':
             return self.workbench.hide()
@@ -2855,6 +2858,7 @@ class App(AccountLinks, Workspace, tk.Toplevel):
     def open_book_menu(self, anchor=None):
         menu = tk.Menu(self, tearoff=False)
         menu.add_command(label='追加导入账簿…', command=self.import_file)
+        menu.add_command(label='多方挂账…', command=group_ui.guard(self, lambda: analysis_ui.parties(self)))
         menu.add_command(label='导入逐户余额…', command=group_ui.guard(self, lambda: analysis_ui.import_aux(self)))
         menu.add_command(label='Agent 接力与待复核…', command=group_ui.guard(self, lambda: analysis_ui.tasks(self)))
         menu.add_command(label='查看原表与复制金额', command=self._open_original_report)
@@ -4102,6 +4106,7 @@ class App(AccountLinks, Workspace, tk.Toplevel):
 
     def refresh_report(self, kind: str) -> None:
         view = self.report_views[kind]
+        view.wheel_scroll.cancel()
         self.report_tools[kind].reset_selection()
         view.delete(*view.get_children())
         if not self.store:
@@ -4256,6 +4261,7 @@ class App(AccountLinks, Workspace, tk.Toplevel):
         self.detail_accounts.sync(self.account)
         self.tasks.cancel("details")
         self.detail_tools.reset_selection()
+        self.detail_view.wheel_scroll.cancel()
         self.detail_view.delete(*self.detail_view.get_children())
         self._update_detail_mark()
         self._update_detail_headings()
@@ -4295,6 +4301,7 @@ class App(AccountLinks, Workspace, tk.Toplevel):
         self.detail_voucher_keys = {}
         self.detail_row_records = {}
         self.detail_total, self.detail_offset = total, offset
+        self.detail_view.wheel_scroll.cancel()
         self.detail_view.delete(*self.detail_view.get_children())
         for row in rows_found:
             side_tag = "debit_row" if row["debit_cents"] and not row["credit_cents"] else "credit_row" if row["credit_cents"] and not row["debit_cents"] else ""
@@ -4567,23 +4574,41 @@ class App(AccountLinks, Workspace, tk.Toplevel):
         panel = self.workbench.statement
         voucher_top = ttk.Frame(dialog, padding=(10, 8))
         voucher_top.pack(fill="x")
-        ttk.Label(voucher_top, text=f'{target["voucher_type"]}{target["voucher_no"]}' or '凭证',
-                  style='Title.TLabel').pack(side="left")
-        if navigation:
-            ttk.Label(voucher_top, text=f'第 {navigation["position"]}/{navigation["total"]} 张', style='Hint.TLabel').pack(side='left', padx=(12, 0))
+        dates = "、".join(dict.fromkeys(line["entry_date"] for line in lines if line["entry_date"])) or "未注明"
+        number = str(target["voucher_no"] or "")
+        def header(label, value, hint, style):
+            widget = ttk.Label(voucher_top, text=label, style=style, cursor='hand2', takefocus=True)
+            widget.pack(side='left', padx=(0, 14))
+            restore_job = None
+
+            def copy(event=None):
+                nonlocal restore_job
+                if not value:
+                    return 'break'
+                dialog.clipboard_clear()
+                dialog.clipboard_append(value)
+                if restore_job:
+                    self.after_cancel(restore_job)
+                widget.configure(text='已复制')
+                restore_job = self.after(700, lambda: widget.configure(text=label) if widget.winfo_exists() else None)
+                return 'break'
+
+            for sequence in ('<Button-1>', '<Return>', '<<Copy>>', '<Control-c>', '<Command-c>'):
+                widget.bind(sequence, copy)
+            self.navigation_tooltip.attach(widget, '点击复制' + hint)
+            return copy
+
+        copy_number = header(f'{target["voucher_type"]}{number}' or '凭证', number, '凭证号', 'Title.TLabel')
+        copy_date = header(f'凭证日期：{dates}', dates, '日期', 'TLabel')
         more = ttk.Menubutton(voucher_top, text="更多", width=0)
         more.pack(side="right")
         display_menu = tk.Menu(more, tearoff=False)
         display_menu.add_command(label="选择显示列…", command=lambda: self._open_columns(dialog, "voucher"))
         display_menu.add_command(label="还原默认格式", command=self.reset_voucher_format)
         more.configure(menu=display_menu)
-        ttk.Label(dialog, text="记  账  凭  证", anchor="center", style="Intro.TLabel").pack(fill="x", pady=(0, 6))
-        context = ttk.Frame(dialog, padding=(12, 0, 12, 6))
-        context.pack(fill='x')
-        dates = "、".join(dict.fromkeys(line["entry_date"] for line in lines if line["entry_date"])) or "未注明"
-        ttk.Label(context, text=f"凭证日期：{dates}").pack(side='left', padx=(0, 12))
-        status_text = tk.StringVar()
-        ttk.Label(context, textvariable=status_text, style='Hint.TLabel').pack(side='left')
+        display_menu.add_separator()
+        display_menu.add_command(label="复制凭证号", command=copy_number)
+        display_menu.add_command(label="复制日期", command=copy_date)
         locations = source_locations(lines)
         def show_sources():
             window = tk.Toplevel(dialog)
@@ -4597,15 +4622,17 @@ class App(AccountLinks, Workspace, tk.Toplevel):
                 window.clipboard_append("\n".join(locations))
             ttk.Button(window, text="复制完整出处", command=copy_sources).pack(anchor="e")
             window.bind("<Escape>", lambda _: window.destroy())
-        ttk.Button(context, text=f"来源 {len(locations)} 张表 · {len(lines)} 行…",
-                   command=show_sources, style="Ghost.TButton").pack(side="left", padx=8)
+        display_menu.add_command(label="查看凭证来源…", command=show_sources)
         if navigation:
-            sequence = ttk.Frame(dialog, padding=(12, 0, 12, 5))
-            sequence.pack(fill='x')
-            ttk.Button(sequence, text='‹ 上一张', style='Ghost.TButton',
+            sequence = ttk.Frame(voucher_top)
+            sequence.pack(side='right', padx=6)
+            position = ttk.Label(sequence, text=f'{navigation["position"]}/{navigation["total"]}', style='Hint.TLabel')
+            position.pack(side='left', padx=5)
+            self.navigation_tooltip.attach(position, caption)
+            ttk.Button(sequence, text='‹ 上一张', width=0, style='Ghost.TButton',
                        command=lambda: self.open_voucher(None, entry_id=navigation['previous_entry_id'], replace_window=dialog),
                        state='normal' if navigation['previous_entry_id'] is not None else 'disabled').pack(side='left')
-            ttk.Button(sequence, text='下一张 ›', style='Ghost.TButton',
+            ttk.Button(sequence, text='下一张 ›', width=0, style='Ghost.TButton',
                        command=lambda: self.open_voucher(None, entry_id=navigation['next_entry_id'], replace_window=dialog),
                        state='normal' if navigation['next_entry_id'] is not None else 'disabled').pack(side='left', padx=(5, 0))
             def move(direction):
@@ -4613,25 +4640,23 @@ class App(AccountLinks, Workspace, tk.Toplevel):
                 if dest is not None:
                     self.open_voucher(entry_id=dest, replace_window=dialog)
             dialog.navigate_voucher = move
-            ttk.Label(sequence, text=caption + ' · Esc 关闭', style='Hint.TLabel').pack(side='left', padx=10)
         view = tree(dialog, VIEW_COLUMNS["voucher"])
         view.configure(style='Compact.Treeview')
         dialog.voucher_view = view
         self.shortcuts.attach(dialog)
-        dialog.cell_tools = TableTools(view, {"debit", "credit", "original"})
+        dialog.cell_tools = TableTools(view, set(), copy_only=True, show_stats=False)
+        view.cell_tooltip = CellTooltip(view)
         self.voucher_actions.attach(view, lambda _row: voucher_key(target))
-        join = self.workbench.join_control(voucher_top, lambda: (dialog.voucher_key,))
-        join.set_enabled(True)
-        join.pack(side="right", padx=4)
-        ttk.Button(voucher_top, text="计算器", command=dialog.cell_tools.toggle).pack(side="right", padx=4)
         def copy_brief():
             dialog.clipboard_clear()
             dialog.clipboard_append("\n".join(
                 f"{r['entry_date']} {r['voucher_type']}{r['voucher_no']} {r['name']}  "
                 f"借 {amount(r['debit_cents']) or '0.00'}  贷 {amount(r['credit_cents']) or '0.00'}  {r['summary']}  "
                 f"{r['filename']}/{r['sheet']} 第 {r['row_no']} 行" for r in lines))
-            feedback.set("已复制凭证摘要及出处")
+
         display_menu.add_command(label="复制凭证摘要和出处", command=copy_brief)
+        display_menu.add_separator()
+        display_menu.add_command(label="加入问题…", command=lambda: self.workbench.choose_issue((dialog.voucher_key,)))
         view.configure(height=min(8, max(2, len(lines))))
         self._register_column_view("voucher", view)
         voucher_widths = self.store.voucher_widths()
@@ -4650,47 +4675,39 @@ class App(AccountLinks, Workspace, tk.Toplevel):
         for line in lines:
             side_tag = "debit_row" if line["debit_cents"] and not line["credit_cents"] else "credit_row" if line["credit_cents"] and not line["debit_cents"] else ""
             tags = tuple(filter(None, ('marked' if existing_mark else '', side_tag)))
-            view.insert("", "end", values=(line["code"], line["name"], line["summary"], line["auxiliary"], line["currency"], line["original_amount"], amount(line["debit_cents"]), amount(line["credit_cents"]), f'{line["filename"]}/{line["sheet"]}:{line["row_no"]}'), tags=tags)
-        focus_text = tk.StringVar()
-        focus_label = ttk.Label(dialog, textvariable=focus_text, wraplength=710, justify="left", padding=(12,4))
-        focus_label.pack(fill="x")
-        focus_label.bind('<Configure>', lambda e: focus_label.configure(wraplength=max(300, e.width-30)))
-        def full_text(_event=None):
+            view.insert("", "end", values=(line["code"], line["name"], line["summary"], line["auxiliary"], line["currency"], line["original_amount"], amount(line["debit_cents"]), amount(line["credit_cents"]), f'{line["filename"]}/{line["sheet"]}:{line["row_no"]}', line["counterparty"]), tags=tags)
+        def follow_line(_event=None):
             selected = view.selection()
             row = lines[view.index(selected[0])] if selected and view.get_children() else target
             panel.follow([row['account_key'], *(line['account_key'] for line in lines if line['id'] != row['id'])], dialog)
-            focus_text.set("　".join(filter(None, [row['summary'], row['counterparty'], row['auxiliary'],
-                       f"{row['filename']}/{row['sheet']} 第 {row['row_no']} 行"])))
-        view.bind('<<TreeviewSelect>>', full_text, add='+')
-        dialog.bind('<FocusIn>', lambda event: full_text() if panel.active is not dialog else None)
-        dialog.follow_statement = full_text
+        view.bind('<<TreeviewSelect>>', follow_line, add='+')
+        dialog.bind('<FocusIn>', lambda event: follow_line() if panel.active is not dialog else None)
+        dialog.follow_statement = follow_line
         selected_index = next((i for i, r in enumerate(lines) if r['id']==entry_id), 0)
         if view.get_children():
             selected_row = view.get_children()[selected_index]
             view.selection_set(selected_row)
             view.see(selected_row)
-        full_text()
+        follow_line()
         debit = sum(line["debit_cents"] for line in lines)
         credit = sum(line["credit_cents"] for line in lines)
         totals = ttk.Frame(dialog, padding=(12, 7))
         totals.pack(fill='x')
-        ttk.Label(totals, text=f"已导入 {len(lines)} 行   借方 {amount(debit) or '0.00'}   贷方 {amount(credit) or '0.00'}",
+        ttk.Label(totals, text=f"借方 {amount(debit) or '0.00'}    贷方 {amount(credit) or '0.00'}",
                   font=getattr(self, 'font_mono', None)).pack(side='left')
         difference = debit - credit
-        ttk.Label(totals, text=f'差额 {amount(difference) or "0.00"}' + (' · 不平衡' if difference else ' · 平衡'),
-                  foreground=theme.DANGER if difference else theme.INK_SOFT,
-                  font=getattr(self, 'font_mono', None)).pack(side='left', padx=(18, 0))
-        quick_actions = ttk.Frame(dialog, padding=(12, 0, 12, 8))
-        quick_actions.pack(fill="x")
+        if difference:
+            ttk.Label(totals, text=f'不平衡 · 差额 {amount(difference)}', foreground=theme.DANGER).pack(side='left', padx=10)
         note_area = ttk.Frame(dialog, padding=(12, 5, 12, 10))
-        attention_button = ttk.Button(quick_actions, command=lambda: toggle_attention())
-        attention_button.pack(side="left", padx=(0, 6))
+        status_text = tk.StringVar()
+        attention_button = ttk.Button(totals, textvariable=status_text, width=0, style='Ghost.TButton',
+                                      command=lambda: toggle_attention())
+        attention_button.pack(side='right')
+        self.navigation_tooltip.attach(attention_button, lambda: '取消关注' if status_text.get() != '关注' else '关注凭证')
         def update_status(mark):
             changed = mark and mark_status(lines, mark) == '内容变化'
-            status_text.set('内容有变 · 待复核' if changed else '已关注' if mark else '未关注')
-            attention_button.configure(text='取消关注' if mark else '关注')
+            status_text.set('内容有变 · 待复核' if changed else '已关注' if mark else '关注')
         update_status(existing_mark)
-        ttk.Label(note_area, text="输入备注会自动关注并保存到当前账套。", style="Hint.TLabel").pack(anchor="w", pady=(2, 5))
         editor = tk.Text(note_area, height=4, wrap="word", undo=True, background=theme.SURFACE, relief="solid", borderwidth=1,
                          highlightthickness=1, highlightcolor=theme.ACCENT, highlightbackground=theme.BORDER_STRONG)
         editor.pack(fill="x")
@@ -4746,7 +4763,8 @@ class App(AccountLinks, Workspace, tk.Toplevel):
 
         display_menu.add_separator()
         display_menu.add_command(label="重读已保存备注…", command=lambda: self.note_hub.reload(editor))
-        collapsed_label = "写备注…" if not existing_mark or not existing_mark["note"] else "查看备注"
+        def note_caption():
+            return '查看备注' if editor.get('1.0', 'end-1c').strip() else '备注'
         dialog.notes_open = lambda: bool(note_area.winfo_manager())
         note_height = 0
         def toggle_notes(initial=False) -> None:
@@ -4759,7 +4777,7 @@ class App(AccountLinks, Workspace, tk.Toplevel):
                 note_area.pack_forget()
                 dialog.minsize(620, 240)
                 dialog.geometry(f"{width}x{max(compact_height, height - note_height)}")
-                toggle.configure(text=collapsed_label)
+                toggle.configure(text=note_caption())
                 view.focus_set()
             else:
                 note_area.pack(fill="x")
@@ -4769,9 +4787,8 @@ class App(AccountLinks, Workspace, tk.Toplevel):
                 dialog.geometry(f"{width}x{min(dialog.winfo_screenheight() - 100, height + note_height)}")
                 toggle.configure(text="收起备注")
                 editor.focus_set()
-        toggle = ttk.Button(quick_actions, text=collapsed_label, command=toggle_notes)
-        toggle.pack(side="left")
-        ttk.Button(quick_actions, text="关闭", command=request_close).pack(side="right")
+        toggle = ttk.Button(totals, text=note_caption(), width=0, style='Ghost.TButton', command=toggle_notes)
+        toggle.pack(side="right", padx=5)
         dialog.bind("<Escape>", lambda _event: request_close())
         dialog.update_idletasks()
         compact_height = min(440, max(240, dialog.winfo_reqheight()))

@@ -3,6 +3,7 @@ import tkinter as tk
 from tkinter import font as tkfont
 
 from . import theme
+from .scrolling import WheelScroll
 
 
 class StatementPaper(tk.Canvas):
@@ -16,19 +17,20 @@ class StatementPaper(tk.Canvas):
         self.heading_y = self.heading_height = 0
         self.anchors = []
         self.bind('<Configure>', lambda _: panel.schedule())
+        self.wheel_scroll = WheelScroll(self)
         self.bind('<MouseWheel>', self.wheel)
-        self.bind('<Button-4>', lambda _: self.yview_scroll(-60, 'units'))
-        self.bind('<Button-5>', lambda _: self.yview_scroll(60, 'units'))
+        self.bind('<Button-4>', lambda _: self.wheel_scroll.add(-60))
+        self.bind('<Button-5>', lambda _: self.wheel_scroll.add(60))
         self.bind('<Motion>', lambda e: self.point(self.hit(e)))
         self.bind('<Leave>', lambda _: self.point(None))
-        self.bind('<Button-1>', self.click)
+        self.bind('<Button-1>', self.click, add='+')
         for key, offset in (('Prior', -1), ('Next', 1)):
             self.bind('<' + key + '>', lambda _, n=offset: self.yview_scroll(n, 'pages'))
 
     def wheel(self, event):
         if event.delta:
-            mac = self.tk.call('tk', 'windowingsystem') == 'aqua'
-            self.yview_scroll(-event.delta * 9 if mac else -int(event.delta / 120 * 60), 'units')
+            units = -event.delta * 9 if self.wheel_scroll.aqua else -round(event.delta / 2)
+            self.wheel_scroll.add(units or (-1 if event.delta > 0 else 1))
         return 'break'
 
     def hit(self, event):
@@ -71,6 +73,7 @@ class StatementPaper(tk.Canvas):
 
     def scroll(self, first, last):
         self.panel.scroll.set(first, last)
+        self.point(None)
         if not self.headings:
             return
         if self.drawn_key and self.panel.visible and not self.panel.job:

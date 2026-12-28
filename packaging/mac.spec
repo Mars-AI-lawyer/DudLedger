@@ -39,7 +39,7 @@ app = BUNDLE(
     info_plist={
         'CFBundleDisplayName': name + ' Beta',
         'CFBundleShortVersionString': '0.3.0',
-        'CFBundleVersion': '0.3.0b5',
+        'CFBundleVersion': '0.3.0b6',
         'NSHighResolutionCapable': True,
         'LSMultipleInstancesProhibited': True,
     },

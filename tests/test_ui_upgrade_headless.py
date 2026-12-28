@@ -76,7 +76,7 @@ class LedgerSearchAndNavigationTest(unittest.TestCase):
         self.temp.cleanup()
 
     def test_voucher_header_and_quick_mark_use_real_store(self):
-        app = Mock(store=self.store, voucher_windows=set())
+        app = Mock(store=self.store, voucher_windows=set(), group_company='')
         app.note_hub = NoteHub(app)
         app._detail_query_filters.return_value = {'sort_by': 'voucher'}
         stack = self.enterContext(ExitStack())
@@ -101,15 +101,15 @@ class LedgerSearchAndNavigationTest(unittest.TestCase):
         app.open_voucher.side_effect = lambda *args, **kwargs: App.open_voucher(app, *args, **kwargs)
         App.open_voucher(app, entry_id=entry)
         self.assertIn('凭证日期：2026-01-01', [call.kwargs.get('text') for call in labels.call_args_list])
-        status = next(c.kwargs['textvariable'] for c in labels.call_args_list if 'textvariable' in c.kwargs)
+        status = next(c.kwargs['textvariable'] for c in buttons.call_args_list if 'textvariable' in c.kwargs)
         toggle = next(c.kwargs['command'] for c in buttons.call_args_list if 'text' not in c.kwargs)
-        self.assertEqual(status.get(), '未关注')
+        self.assertEqual(status.get(), '关注')
         toggle()
         self.assertEqual(status.get(), '已关注')
         self.assertEqual(list_marks(self.store)[0]['status'], '正常')
         toggle()
         self.assertFalse(list_marks(self.store))
-        self.assertEqual(status.get(), '未关注')
+        self.assertEqual(status.get(), '关注')
         key = save_mark(self.store, entry, '保留备注')
         with self.store.db:
             self.store.db.execute("UPDATE voucher_marks SET signature='old' WHERE voucher_key=?", (key,))

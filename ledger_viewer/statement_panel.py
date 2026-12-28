@@ -40,6 +40,7 @@ class StatementPanel(ttk.Frame):
         self.footer = ttk.Frame(self, padding=(8, 4))
         self.footer.grid(row=3, column=0, columnspan=2, sticky='ew')
         self.source = self.button(self.footer, '原表', self.show_source, 'right')
+        self.analyze = self.button(self.footer, '分析', self.analyze_current, 'right', '查看当前报表的基础指标，仅供参考')
         self.app.navigation_tooltip.attach(self.source, self.description)
         self.summary = ttk.Label(self.footer, style='Hint.TLabel', width=1)
         self.summary.pack(side='left', fill='x', expand=True)
@@ -69,6 +70,7 @@ class StatementPanel(ttk.Frame):
         return self.host.visible and self.host.mode == 'statement'
 
     def reset(self):
+        self.paper.wheel_scroll.cancel()
         if self.job:
             self.after_cancel(self.job)
             self.job = None
@@ -191,6 +193,7 @@ class StatementPanel(ttk.Frame):
         self.schedule()
 
     def display(self):
+        self.paper.wheel_scroll.cancel()
         self.opened = True
         for kind, button in self.kinds.items():
             button.state(['selected' if kind == self.kind else '!selected'])
@@ -262,6 +265,7 @@ class StatementPanel(ttk.Frame):
         self.schedule()
 
     def jump(self, index):
+        self.paper.wheel_scroll.cancel()
         if index < len(self.paper.anchors):
             self.paper.yview_moveto(self.paper.anchors[index] / self.paper.extent)
 
@@ -309,6 +313,11 @@ class StatementPanel(ttk.Frame):
             for field in [side + '_item', *doc.columns[side]]:
                 parts.append(f'{doc.label(field)}  {doc.cell(field, row)}')
         return '\n'.join(parts)
+
+    def analyze_current(self):
+        from .group_ui import guard
+
+        guard(self, self.app.analyze_report)(self.source_id)
 
     def show_source(self):
         app = self.app

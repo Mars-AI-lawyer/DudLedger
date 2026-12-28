@@ -199,7 +199,7 @@ class TableToolsUiTest(unittest.TestCase):
             self.tools.copy_cell()
             clear.assert_not_called()
 
-    def test_voucher_has_independent_calculator_and_cell_copy(self):
+    def test_voucher_copy_without_calculator(self):
         row = self.view.get_children()[0]
         self.view.selection_set(row)
         self.window.open_voucher(None)
@@ -207,10 +207,9 @@ class TableToolsUiTest(unittest.TestCase):
         dialog = next(iter(self.window.voucher_windows))
         tools = dialog.cell_tools
         self.assertIsNot(tools, self.tools)
-        tools.toggle()
-        tools.select(tools.view.get_children()[0], "debit")
-        tools.calculate(1)
-        self.assertEqual(tools.result.get(), "0.10")
+        self.assertFalse(hasattr(tools, "panel"))
+        self.assertNotIn("加入计算", [tools.menu.entrycget(i, "label")
+                                    for i in range(tools.menu.index("end") + 1) if tools.menu.type(i) == "command"])
         tools.select(tools.view.get_children()[0], "summary")
         with patch.object(tools.view, "clipboard_clear"), patch.object(tools.view, "clipboard_append") as copy:
             tools.copy_cell()
@@ -384,34 +383,27 @@ class TableToolsUiTest(unittest.TestCase):
         self.tools.calculate(1)
         self.assertEqual(self.tools.calculation.items[0].label, "选区 A")
 
-    def test_voucher_drag_release_finishes_range_and_calculator_fits_window(self):
+    def test_voucher_drag_release_finishes_range(self):
         self.window.open_voucher(None, entry_id=int(self.view.get_children()[0]))
         dialog = next(iter(self.window.voucher_windows))
         self.root.update()
         tools = dialog.cell_tools
-        compact_height = dialog.winfo_height()
-        tools.toggle()
-        self.root.update()
+        dialog.voucher_view.master.place(x=0, y=0, width=680, height=180)
         tools.view.configure(displaycolumns=("debit", "credit", "source"))
         self.root.update()
         first, second = tools.view.get_children()
         start = tools.view.bbox(first, "debit")
-        end = tools.view.bbox(second, "credit")
         tools.view.event_generate("<Button-1>", x=start[0] + 10, y=start[1] + 10)
+        # Aqua resolves the heading height on the first motion in a withdrawn view.
+        tools.view.event_generate("<B1-Motion>", x=start[0] + 10, y=start[1] + 10)
+        end = tools.view.bbox(second, "credit")
         tools.view.event_generate("<B1-Motion>", x=end[0] + 10, y=end[1] + 10)
         tools.view.event_generate("<ButtonRelease-1>", x=end[0] + 10, y=end[1] + 10)
         self.root.update()
         self.assertFalse(tools.dragging)
         self.assertIsNone(tools.scroll_job)
-        self.assertEqual(tools.selection_total.get(), "0.30")
-        tools.plus.invoke()
-        self.assertEqual(tools.result.get(), "0.30")
+        self.assertEqual(tools.selection_range(), ((first, second), ("debit", "credit")))
         self.assertEqual(self.tools.result.get(), "0.00")
-        self.assertLessEqual(tools.clear_button.winfo_rooty() + tools.clear_button.winfo_height(),
-                             dialog.winfo_rooty() + dialog.winfo_height())
-        tools.toggle()
-        self.root.update()
-        self.assertLessEqual(dialog.winfo_height(), compact_height + 2)
         dialog.destroy()
 
     def test_larger_font_keeps_calculator_actions_and_result_inside_window(self):

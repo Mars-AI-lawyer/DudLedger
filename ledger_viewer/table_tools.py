@@ -193,7 +193,7 @@ class TableTools:
 
     def __init__(self, view: ttk.Treeview, money_columns: set[str], *, source_for_row=None,
                  on_visibility_changed=None, panel_parent=None, on_toggle=None, show_stats=True,
-                 footer_parent=None, merged_feedback=False):
+                 footer_parent=None, merged_feedback=False, copy_only=False):
         self.view = view
         view.cell_tools = self
         theme.configure_table_semantics(view)
@@ -248,6 +248,34 @@ class TableTools:
             self.help_tooltip = NavigationTooltip(view.winfo_toplevel())
             self.help_tooltip.attach(self.help_button, lambda: self.selection_hint)
             self.help_button.configure(command=self._toggle_selection_help)
+        self.copy_only = copy_only
+        if not copy_only:
+            self._build_calculator(panel_parent)
+        self.borders = []
+        self._ensure_borders(4)
+        self.menu = tk.Menu(view, tearoff=False)
+        self.menu.add_command(label="复制选区", command=self.copy_cell)
+        if money_columns and not copy_only:
+            self.menu.add_separator()
+            self.menu.add_command(label="加入计算", command=lambda: self.calculate(1, reveal=True))
+            self.menu.add_command(label="从结果减去", command=lambda: self.calculate(-1, reveal=True))
+        view.bind("<Button-1>", self._click, add="+")
+        view.bind("<B1-Motion>", self._drag)
+        view.bind("<ButtonRelease-1>", self._release, add="+")
+        for event in ("<Button-3>", "<Button-2>"):
+            view.bind(event, self._context, add="+")
+        view.bind("<Escape>", self._escape)
+        for event in ("<Command-c>", "<Control-c>", "<<Copy>>"):
+            view.bind(event, self.copy_cell)
+        for event in ("<Configure>", "<Map>", "<ButtonRelease-1>"):
+            view.bind(event, self.schedule, add="+")
+        for direction in ("Left", "Right", "Up", "Down"):
+            view.bind(f"<{direction}>", lambda event, step=direction: self._move(step))
+            view.bind(f"<Shift-{direction}>", lambda event, step=direction: self._move(step, extend=True))
+        view.bind("<Destroy>", self._destroy, add="+")
+
+    def _build_calculator(self, panel_parent):
+        view = self.view
         self.panel = ttk.Frame(panel_parent if panel_parent is not None else view.master, padding=(12, 8), width=270)
         self.panel.grid(row=0, column=2, rowspan=2, sticky="nsew")
         self.panel.grid_remove()
@@ -325,28 +353,6 @@ class TableTools:
             for widget, row in ((result_title, 3), (self.result_entry, 4), (actions, 5),
                                 (history_title, 6), (history_holder, 7), (self.history_detail, 8)):
                 widget.grid_configure(row=row)
-        self.borders = []
-        self._ensure_borders(4)
-        self.menu = tk.Menu(view, tearoff=False)
-        self.menu.add_command(label="复制选区", command=self.copy_cell)
-        if money_columns:
-            self.menu.add_separator()
-            self.menu.add_command(label="加入计算", command=lambda: self.calculate(1, reveal=True))
-            self.menu.add_command(label="从结果减去", command=lambda: self.calculate(-1, reveal=True))
-        view.bind("<Button-1>", self._click, add="+")
-        view.bind("<B1-Motion>", self._drag)
-        view.bind("<ButtonRelease-1>", self._release, add="+")
-        for event in ("<Button-3>", "<Button-2>"):
-            view.bind(event, self._context, add="+")
-        view.bind("<Escape>", self._escape)
-        for event in ("<Command-c>", "<Control-c>", "<<Copy>>"):
-            view.bind(event, self.copy_cell)
-        for event in ("<Configure>", "<Map>", "<ButtonRelease-1>"):
-            view.bind(event, self.schedule, add="+")
-        for direction in ("Left", "Right", "Up", "Down"):
-            view.bind(f"<{direction}>", lambda event, step=direction: self._move(step))
-            view.bind(f"<Shift-{direction}>", lambda event, step=direction: self._move(step, extend=True))
-        view.bind("<Destroy>", self._destroy, add="+")
 
     def _toggle_selection_help(self):
         if self.help_tooltip is None:
@@ -613,6 +619,9 @@ class TableTools:
             yield [str(values[index]) if index < len(values) else "" for index in indices]
 
     def _update_summary(self):
+        if self.copy_only:
+            self.summary_dirty = False
+            return
         rows, columns = self.selection_range()
         if not rows:
             self.reset_selection()
@@ -862,6 +871,10 @@ class TableTools:
         self.summary = SelectionSummary()
         self.summary_dirty = False
         self._set_selection_stats(self.idle_hint)
+        for border in self.borders:
+            border.place_forget()
+        if self.copy_only:
+            return
         self.selected.set("拖动框选一段金额")
         self._render_composition("")
         self.selection_total.set("—")
@@ -870,8 +883,6 @@ class TableTools:
             self.view.voucher_selection.changed()
         for button in (self.plus, self.minus):
             button.configure(state="disabled")
-        for border in self.borders:
-            border.place_forget()
         for label in (("加入计算", "从结果减去") if self.money_columns else ()):
             self.menu.entryconfigure(label, state="disabled")
 
@@ -911,12 +922,15 @@ class TableTools:
                 border.bind(event, self._context)
 
     def _draw_range(self, rows, columns, borders):
-        selected_rows = set(rows)
-        visible = []
-        for point in range(1, self.view.winfo_height(), 4):
-            row = self.view.identify_row(point)
-            if row in selected_rows and (not visible or row != visible[-1]):
-                visible.append(row)
+        if len(rows) == 1:
+            visible = rows
+        else:
+            selected_rows = set(rows)
+            visible = []
+            for point in range(1, self.view.winfo_height(), 4):
+                row = self.view.identify_row(point)
+                if row in selected_rows and (not visible or row != visible[-1]):
+                    visible.append(row)
         if not visible:
             return
         first_box = self.view.bbox(visible[0], columns[0])

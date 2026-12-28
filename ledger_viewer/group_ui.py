@@ -5,10 +5,8 @@ import sqlite3
 import tkinter as tk
 from collections import defaultdict
 from pathlib import Path
-from tkinter import filedialog, messagebox, simpledialog, ttk
+from tkinter import filedialog, messagebox, ttk
 
-from . import investments
-from .background import BackgroundTasks
 from .detail_filters import EntryCondition
 from .group_project import Project, inspect_book, verify_book
 from .store import LedgerStore
@@ -202,7 +200,7 @@ class GroupPanel(ttk.Frame):
         action(top, '管理架构', self.manage)
         action(top, '×', workbench.hide)
         pairs = bar(self)
-        action(pairs, '新建', lambda: self.open(True))
+        action(pairs, '新建集团', lambda: self.open(True), True)
         action(pairs, '打开', self.open)
         action(pairs, '双边核对', self.compare)
         self.back = ttk.Button(self, style='Ghost.TButton', command=guard(self, self.go_back))
@@ -239,21 +237,21 @@ class GroupPanel(ttk.Frame):
         self.app._resize_workspace()
 
     def open(self, create=False):
-        ask = filedialog.asksaveasfilename if create else filedialog.askopenfilename
-        path = ask(
-            parent=self.app, title='集团项目', defaultextension='.dudgroup', filetypes=[('集团项目', '*.dudgroup')]
+        if create:
+            return company_form(self)
+        path = filedialog.askopenfilename(
+            parent=self.app, title='打开集团项目', filetypes=[('集团项目', '*.dudgroup')]
         )
         if path:
-            self.show(Project(path, create))
-            if create:
-                self.manage()
+            self.search.set('')
+            self.show(Project(path))
 
     def refresh(self):
         self.view.delete(*self.view.get_children())
         self.nodes.clear()
         p = self.project
         if not p:
-            self.view.insert('', 'end', text='新建项目，或打开已有集团项目')
+            self.view.insert('', 'end', text='点「新建集团」填写或粘贴公司名单')
             return
         self.caption.configure(text=p.path.stem)
         self.back.pack_forget()
@@ -350,11 +348,18 @@ class GroupPanel(ttk.Frame):
         if not company['included']:
             raise ValueError('该主体尚未纳入项目，请在管理架构确认')
         if not self.books(cid):
-            answer = messagebox.askyesnocancel(
-                company['name'], '尚无账套。是 → 新建并导入，否 → 关联已有账套。', parent=self.app
-            )
-            if answer is not None:
-                self.start_import(cid=cid) if answer else self.attach(cid)
+            win = window(self.app, '添加账套', '470x185')
+            ttk.Label(bar(win), text=company['name'], style='Title.TLabel', wraplength=435).pack(anchor='w')
+            ttk.Label(bar(win), text='这家公司还没有账套，请选择现有资料。').pack(anchor='w')
+            buttons = bar(win, True)
+
+            def proceed(command):
+                win.destroy()
+                guard(self, command)(cid)
+
+            action(buttons, '导入 Excel / CSV', lambda: proceed(self.start_import), True)
+            action(buttons, '关联已有账套', lambda: proceed(self.attach))
+            action(buttons, '取消', win.destroy)
             return
         bid = bid or self.pick_book(cid)
         if not bid:
@@ -488,6 +493,95 @@ class GroupPanel(ttk.Frame):
         Manager(self)
 
 
+def company_labels(project, ids):
+    return ['  '.join(filter(None, (project.companies[k]['name'], project.companies[k]['code']))) for k in ids]
+
+
+def company_rows(text, existing=()):
+    names = {c['name'] for c in existing}
+    codes = {c['code'] for c in existing if c['code']}
+    rows = []
+    for n, line in enumerate(text.splitlines(), 1):
+        if not line.strip():
+            continue
+        parts = [v.strip() for v in line.split('\t')]
+        if len(parts) > 2 or not parts[0]:
+            raise ValueError(f'第 {n} 行请填写公司名称，可在第二列填写信用代码')
+        if not rows and parts[0] in ('公司名称', '企业名称', '公司全称') and (
+            len(parts) == 1 or parts[1] in ('信用代码', '统一社会信用代码')
+        ):
+            continue
+        name, code = parts[0], parts[1].upper() if len(parts) == 2 else ''
+        if name in names or code in codes:
+            raise ValueError(f'第 {n} 行「{name}」名称或信用代码重复，请核对。已有公司可直接设置关系。')
+        names.add(name)
+        if code:
+            codes.add(code)
+        rows.append((name, code))
+    return rows
+
+
+def company_form(panel, manager=None):
+    win = window(manager.win if manager else panel.app, '添加公司名单' if manager else '新建集团', '600x420')
+    ttk.Label(bar(win), text='上级公司（选填）', style='Title.TLabel').pack(anchor='w')
+    if manager:
+        ids = list(manager.p.companies)
+        parent = ttk.Combobox(win, state='readonly', values=['不设上级', *company_labels(manager.p, ids)])
+        parent.current(0)
+    else:
+        parent = ttk.Entry(win)
+    parent.pack(fill='x', padx=10)
+    ttk.Label(bar(win), text='填写上级后，名单中的公司将列为其直接投资企业。不设上级则并列显示。', wraplength=565).pack(anchor='w')
+    ttk.Label(bar(win), text='公司名单', style='Title.TLabel').pack(anchor='w')
+    ttk.Label(win, text='每行一家，可从 Excel 粘贴名称和信用代码两列。', wraplength=565).pack(anchor='w', padx=10)
+    controls = bar(win, True)
+    body = ttk.Frame(win, padding=(10, 6))
+    body.pack(fill='both', expand=True)
+    box = tk.Text(body, height=7, wrap='char', undo=True)
+    scrollbar = ttk.Scrollbar(body, command=box.yview)
+    scrollbar.pack(side='right', fill='y')
+    box.configure(yscrollcommand=scrollbar.set)
+    box.pack(fill='both', expand=True)
+    (box if manager else parent).focus_set()
+
+    def save():
+        name = parent.get().strip() if not manager else ''
+        existing = manager.p.companies.values() if manager else [{'name': name, 'code': ''}]
+        rows = company_rows(box.get('1.0', 'end'), existing)
+        if not name and not rows:
+            raise ValueError('请填写公司名称')
+        if manager:
+            project = manager.p
+            index = parent.current()
+            root = ids[index - 1] if index > 0 else None
+        else:
+            path = filedialog.asksaveasfilename(
+                parent=win, title='保存集团项目', initialfile='集团项目.dudgroup',
+                defaultextension='.dudgroup', filetypes=[('集团项目', '*.dudgroup')]
+            )
+            if not path:
+                return
+            if Path(path).exists():
+                raise ValueError('文件已存在，请换一个项目名称，或用「打开」继续编辑')
+            project = Project(path, True)
+            root = project.company(name) if name else None
+        for row in rows:
+            child = project.company(*row)
+            if root:
+                project.relate(root, child)
+        if manager:
+            manager.save()
+        else:
+            project.save()
+            panel.search.set('')
+            panel.show(project)
+        win.destroy()
+
+    action(controls, '添加名单' if manager else '创建集团', save, True)
+    action(controls, '取消', win.destroy)
+    return win
+
+
 class Manager:
     def __init__(self, panel):
         self.panel, self.p = panel, panel.project
@@ -502,15 +596,8 @@ class Manager:
         action(top, '重新定位', lambda: self.link(True))
         action(top, '文件夹分配', self.folder)
         tools = bar(self.win)
-        for provider in (investments.YUAN, investments.QCC):
-            action(tools, provider + '密钥', lambda s=provider: configure(self.win, s))
-            action(tools, provider + '查一层', lambda s=provider: self.lookup(s))
         action(tools, '关系历史', self.history)
         action(tools, '同步至尽调主体', self.sync_party)
-        self.status = tk.StringVar(value='选中公司后设置上级或查询。直接持股仅作线索，请单独确认纳入范围。')
-        ttk.Label(bar(self.win), textvariable=self.status).pack(side='left')
-        self.jobs = BackgroundTasks(self.win)
-        action(tools, '取消查询', self.cancel)
         self.view = table(
             self.win,
             [
@@ -525,7 +612,6 @@ class Manager:
                 ('账套', 180),
             ],
         )
-        self.queries = 0
         self.refresh()
 
     def refresh(self):
@@ -600,42 +686,46 @@ class Manager:
         action(bar(win), '保存', save, True)
 
     def paste(self):
-        win = window(self.win, '粘贴公司名单', '620x380')
-        ttk.Label(bar(win), text='每行一家公司，可从表格复制两列（名称、信用代码），不含标题。').pack()
-        text = tk.Text(win, height=10, width=40)
-        text.pack(fill='both', expand=True, padx=10)
-
-        def save():
-            data = [s.split('\t') for s in text.get('1.0', 'end').splitlines() if s.strip()]
-            if any(len(r) > 2 or not r[0].strip() for r in data):
-                raise ValueError('请检查列数和公司名称')
-            for row in data:
-                self.p.company(*row)
-            self.save()
-            win.destroy()
-
-        action(bar(win), '添加名单', save, True)
+        return company_form(self.panel, self)
 
     def relate(self):
         child = self.selected()
-        parent = choose(
-            self.win,
-            '选择上级',
-            {k: v['name'] + ' ' + v['code'] for k, v in self.p.companies.items() if k != child},
-        )
-        if parent:
-            fields = simpledialog.askstring(
-                '投资或其他关系',
-                '类型、比例、有效期、出处，用 | 分隔。相同上级与类型将保留旧记录。',
-                initialvalue='投资|||手工',
-                parent=self.win,
-            )
-            if fields:
-                params = [x.strip() for x in fields.split('|')]
-                if len(params) != 4 or not params[0]:
-                    raise ValueError('请按四项填写')
-                self.p.relate(parent, child, *params)
-                self.save()
+        parents = [key for key in self.p.companies if key != child]
+        if not parents:
+            raise ValueError('请先添加另一家公司作为上级')
+        edge = self.keys[self.view.selection()[0]][2]
+        win = window(self.win, '设置关系 · ' + self.p.companies[child]['name'], '560x340')
+        form = bar(win)
+        form.columnconfigure(1, weight=1)
+        fields = []
+        for i, (label, value) in enumerate([
+            ('上级公司', ''), ('关系类型', edge.get('kind', '投资')),
+            ('比例（选填）', edge.get('ratio', '')), ('有效期（选填）', edge.get('valid', '')),
+            ('资料出处', '手工'),
+        ]):
+            ttk.Label(form, text=label).grid(row=i, column=0, sticky='w', padx=8, pady=8)
+            if i == 0:
+                field = ttk.Combobox(form, values=company_labels(self.p, parents), state='readonly')
+                field.current(parents.index(edge['parent']) if edge.get('parent') in parents else 0)
+            elif i == 1:
+                field = ttk.Combobox(form, values=['投资', '分支', '其他'])
+                field.set(value)
+            else:
+                field = ttk.Entry(form)
+                field.insert(0, value)
+            field.grid(row=i, column=1, sticky='ew', padx=8)
+            fields.append(field)
+        ttk.Label(bar(win), text='同一上级与类型将更新原关系并保留历史，其他情况会新增关系。').pack(anchor='w')
+
+        def save():
+            kind, ratio, valid, source = [field.get().strip() for field in fields[1:]]
+            if not kind:
+                raise ValueError('请选择或填写关系类型')
+            self.p.relate(parents[fields[0].current()], child, kind, ratio, valid, source or '手工')
+            self.save()
+            win.destroy()
+
+        action(bar(win, True), '保存关系', save, True)
 
     def graph(self):
         win = window(self.win, '公司关系 · 虚线为未纳入主体', '900x580')
@@ -779,121 +869,3 @@ class Manager:
         actions = bar(win)
         action(actions, '修改分配', assign)
         action(actions, '按公司确认导入', start, True)
-
-    def cancel(self):
-        self.jobs.cancel('invest')
-        self.status.set('已取消，不保存本次结果')
-
-    def lookup(self, provider):
-        cid = self.selected()
-        c = self.p.companies[cid]
-        _, chain, _ = self.keys[self.view.selection()[0]]
-        if cid in chain or len(chain) >= 5 or self.queries >= 30 or self.jobs.busy('invest'):
-            raise ValueError('循环关系、层级或请求达到上限，或正在查询')
-        key = c['code'] or c['name']
-        limit = min(30 - self.queries, investments.LIMIT)
-        if not messagebox.askokcancel(
-            '确认接口已获授权 · 可能计费',
-            f'{provider} 仅提交 {key}，查下一层，预计 1 至 {limit} 次请求。请确认授权及费用。',
-            parent=self.win,
-            default='cancel',
-        ):
-            return
-        try:
-            values = investments.credentials(provider)
-        except Exception:
-            raise ValueError('请先设置密钥并检查系统钥匙串') from None
-
-        def failed(exc):
-            self.status.set('查询失败，请检查接口授权、密钥和额度。未变更项目。')
-
-        def fetch(identifier):
-            self.queries += limit
-
-            def work(stop, progress):
-                return investments.fetch(provider, values, identifier, stop, progress, limit=limit)
-
-            def done(result):
-                self.queries -= limit - min(limit, result['pages'] + int(not result['complete']))
-                self.preview(provider, cid, result)
-
-            self.jobs.submit('invest', work, guard(self.win, done), failed, self.status.set)
-
-        if provider == investments.YUAN and not c['code']:
-            self.queries += 1
-            limit = min(limit - 1, 30 - self.queries)
-
-            def confirm(data):
-                idx = choose(
-                    self.win,
-                    '确认元典主体',
-                    {str(i): r['企业名称'] + '  ' + r.get('统一社会信用代码', '') for i, r in enumerate(data)},
-                )
-                if idx and self.queries < 30:
-                    fetch({'id': data[int(idx)]['id']})
-
-            self.jobs.submit(
-                'invest',
-                lambda *_: investments.request(provider, values, key, 1, True),
-                guard(self.win, confirm),
-                failed,
-            )
-        else:
-            fetch({'tyshxydm': key} if provider == investments.YUAN else key)
-
-    def preview(self, provider, cid, result):
-        from datetime import date
-
-        status = f'{provider} · {date.today()} · 已读 {result["pages"]} 页 · ' + (
-            '完整' if result['complete'] else result['error'] + '，结果不完整'
-        )
-        changes = list(investments.changes(self.p, cid, provider, result))
-        self.status.set(status + f' · {len(changes)} 条待核变更')
-        if not changes:
-            return
-        win = window(self.win, self.p.companies[cid]['name'] + ' · 关系变更')
-        ttk.Label(bar(win), text=status).pack(side='left')
-        view = table(win, [('变更', 190), ('企业名称', 245), ('信用代码', 190), ('比例原值', 100)])
-        for n, row in enumerate(changes):
-            view.insert('', 'end', iid=str(n), values=tuple(row[k] for k in ('change', 'name', 'code', 'ratio')))
-
-        def apply():
-            for i in view.selection():
-                row = changes[int(i)]
-                if row['change'].startswith('本次未见'):
-                    continue
-                child = row['cid']
-                if not child and not row['code']:
-                    matches = {
-                        k: c['name'] + ' ' + c['code']
-                        for k, c in self.p.companies.items()
-                        if c['name'] == row['name']
-                    }
-                    if matches:
-                        child = choose(win, '同名待确认，选择已有主体或另建', dict(matches, new='另建同名主体'))
-                        if not child:
-                            continue
-                        if child == 'new':
-                            child = None
-                child = child or self.p.company(row['name'], row['code'], included=False)
-                self.p.relate(
-                    cid, child, ratio=row['ratio'], source=provider, external=row['external'], original=row['name']
-                )
-            self.save()
-            win.destroy()
-
-        action(bar(win), '记录所选关系 · 新公司待确认范围', apply, True)
-
-
-def configure(owner, provider):
-    labels = ['API Key'] if provider == investments.YUAN else ['AppKey', 'SecretKey']
-    values = [
-        simpledialog.askstring(provider, label + ' · 仅保存到系统钥匙串', show='•', parent=owner)
-        for label in labels
-    ]
-    if all(values):
-        try:
-            investments.credentials(provider, values)
-        except Exception:
-            raise ValueError('保存失败，请检查系统钥匙串') from None
-        messagebox.showinfo(provider, '已保存至系统钥匙串', parent=owner)

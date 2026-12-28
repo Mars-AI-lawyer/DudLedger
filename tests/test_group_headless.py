@@ -309,6 +309,129 @@ class Workflow(TestCase):
         self.addCleanup(self.assertEqual, errors, [])
         return root, app, errors
 
+    def test_manual_group_from_toolbar(self):
+        from tkinter import ttk
+        from ledger_viewer.group_ui import company_rows
+
+        root, app, errors = self.desktop()
+        panel = app.workbench.group
+        path = self.base / '手工.dudgroup'
+
+        def widgets(owner, kind):
+            for child in owner.winfo_children():
+                if isinstance(child, kind):
+                    yield child
+                yield from widgets(child, kind)
+
+        def click(owner, text):
+            next(b for b in widgets(owner, ttk.Button) if b.cget('text') == text).invoke()
+            root.update_idletasks()
+            self.assertFalse(errors, errors)
+
+        with patch('http.client.HTTPSConnection', side_effect=AssertionError) as network:
+            click(app, '集团')
+            self.assertEqual(app.workbench.mode, 'group')
+            click(panel, '新建集团')
+            win = app.grab_current()
+            self.assertEqual(win.state(), 'withdrawn')
+            next(widgets(win, ttk.Entry)).insert(0, A)
+            next(widgets(win, tk.Text)).insert('1.0', '公司名称\t信用代码\n' + B + '\txyz\n')
+            with patch('tkinter.filedialog.asksaveasfilename', return_value=''):
+                click(win, '创建集团')
+            self.assertIsNone(panel.project)
+            with patch('tkinter.filedialog.asksaveasfilename', return_value=str(path)):
+                click(win, '创建集团')
+            p = Project(path)
+            self.assertEqual(len(p.companies), 2)
+            edge, = p.edges
+            self.assertEqual(p.companies[edge['parent']]['name'], A)
+            self.assertEqual(p.companies[edge['child']]['code'], 'XYZ')
+            self.assertEqual(len(panel.nodes), 2)
+            click(panel, '管理架构')
+            manager = app.grab_current()
+            self.assertFalse(any('元典' in b.cget('text') or '企查查' in b.cget('text')
+                                 for b in widgets(manager, ttk.Button)))
+            click(manager, '粘贴名单')
+            form = app.grab_current()
+            next(widgets(form, tk.Text)).insert('1.0', '三号公司')
+            click(form, '添加名单')
+            self.assertEqual(len(Project(path).companies), 3)
+            self.assertEqual(len(Project(path).edges), 1)
+            view = next(widgets(manager, ttk.Treeview))
+            view.selection_set(view.get_children()[1])
+            click(manager, '设置关系')
+            relation = app.grab_current()
+            next(f for f in widgets(relation, ttk.Entry) if not isinstance(f, ttk.Combobox)).insert(0, '75%')
+            click(relation, '保存关系')
+            p = Project(path)
+            self.assertEqual(p.edges[0]['ratio'], '75%')
+            self.assertEqual(len(p.data['history']), 1)
+            manager.destroy()
+            click(panel, '新建集团')
+            win = app.grab_current()
+            next(widgets(win, tk.Text)).insert('1.0', A + '\n' + B)
+            other = self.base / '并列.dudgroup'
+            with patch('tkinter.filedialog.asksaveasfilename', return_value=str(other)):
+                click(win, '创建集团')
+            self.assertEqual(len(Project(other).companies), 2)
+            self.assertFalse(Project(other).edges)
+            first = panel.view.get_children()[0]
+            panel.view.selection_set(first)
+            panel.activate()
+            with patch('tkinter.filedialog.askopenfilename', return_value=str(self.a.path)):
+                click(app.grab_current(), '关联已有账套')
+            self.assertEqual(len(Project(other).books), 1)
+            panel.activate(cid=panel.nodes[panel.view.get_children()[0]])
+            self.assertEqual(app.store.path, self.a.path.resolve())
+            network.assert_not_called()
+        for data in ('甲\n甲', '甲\ta\n乙\tA', '甲\t1\t2', '\tABC'):
+            with self.assertRaises(ValueError):
+                company_rows(data)
+
+    def test_voucher_copy_navigation_and_source_from_detail(self):
+        from tkinter import ttk
+
+        root, app, errors = self.desktop()
+        app._use_book(self.a.path)
+        app.select_page('entries')
+        app._page_changed()
+        root.update_idletasks()
+        app.detail_view.selection_set('3')
+        app.detail_view.focus('3')
+        app.open_voucher()
+        dialog, = app.voucher_windows
+        self.assertEqual(dialog.state(), 'withdrawn')
+        self.assertFalse(hasattr(dialog.cell_tools, 'panel'))
+
+        def field(text):
+            return next(c for c in dialog.winfo_children()[0].winfo_children()
+                        if isinstance(c, ttk.Label) and c.cget('text') == text)
+
+        def menu():
+            more = next(c for c in dialog.winfo_children()[0].winfo_children() if isinstance(c, ttk.Menubutton))
+            return more.nametowidget(more.cget('menu'))
+
+        with patch.object(dialog, 'clipboard_clear'), patch.object(dialog, 'clipboard_append') as copied:
+            field('记016').event_generate('<Button-1>', x=1, y=1)
+            copied.assert_called_with('016')
+            field('凭证日期：2025-12-05').event_generate('<Button-1>', x=1, y=1)
+            copied.assert_called_with('2025-12-05')
+            menu().invoke('复制凭证摘要和出处')
+            self.assertIn('第 4 行', copied.call_args.args[0])
+            self.assertIn('第 5 行', copied.call_args.args[0])
+            menu().invoke('查看凭证来源…')
+            source = next(c for c in dialog.winfo_children() if isinstance(c, tk.Toplevel))
+            text = next(c for c in source.winfo_children() if isinstance(c, tk.Text))
+            self.assertIn('第 4–5 行', text.get('1.0', 'end'))
+            source.destroy()
+            dialog.navigate_voucher('next')
+            menu().invoke('复制日期')
+            copied.assert_called_with('2025-12-15')
+            menu().invoke('复制凭证号')
+            copied.assert_called_with('017')
+        self.assertTrue(dialog.request_close())
+        self.assertFalse(errors, errors)
+
     def test_switch_and_panels(self):
         root, app, errors = self.desktop()
         panel = app.workbench.group
