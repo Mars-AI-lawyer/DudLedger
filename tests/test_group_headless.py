@@ -450,6 +450,38 @@ class Workflow(TestCase):
             self.assertEqual(app.store.db.execute('SELECT count(*) FROM dd_issue_vouchers').fetchone()[0], 1)
             self.assertEqual(tasks.list_tasks(app.store)[0]['status'], '已采纳')
 
+    def test_yuan_verified_tls_and_name_only_investees(self):
+        import ssl
+
+        data = {
+            'pageNo': 1,
+            'pageSize': 30,
+            'total': 2,
+            'hasMore': False,
+            'list': [
+                {'被投资企业名称': '乙公司', '出资比例': 0.49},
+                {'被投资企业名称': '丙公司', '出资比例': 0.0},
+            ],
+        }
+        with patch('http.client.HTTPSConnection') as connect:
+            response = connect.return_value.getresponse.return_value
+            response.status = 200
+            response.read.return_value = json.dumps({'code': 200, 'data': data}).encode()
+            result = investments.fetch('元典', ['demo'], {'tyshxydm': 'ABC'}, Event(), lambda _: None)
+            context = connect.call_args.kwargs['context']
+            self.assertEqual(context.verify_mode, ssl.CERT_REQUIRED)
+            self.assertTrue(context.check_hostname)
+            self.assertIn('tyshxydm=ABC', connect.return_value.request.call_args.args[1])
+        self.assertTrue(result['complete'])
+        rows = list(investments.changes(self.p, self.x, '元典', result))
+        self.assertEqual([row['ratio'] for row in rows], ['0.49', '0.0'])
+        for row in rows:
+            self.assertFalse(row['code'] or row['external'])
+            child = self.p.company(row['name'], included=False)
+            self.p.relate(self.x, child, source='元典', original=row['name'], ratio=row['ratio'])
+        self.p.save()
+        self.assertEqual(list(investments.changes(Project(self.p.path), self.x, '元典', result)), [])
+
     def test_provider_protocol_and_denial(self):
         from unittest.mock import MagicMock
 

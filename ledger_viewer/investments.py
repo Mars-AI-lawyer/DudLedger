@@ -6,6 +6,8 @@ import json
 import time
 from urllib.parse import urlencode
 
+from .deepseek_mapping import _ca_context
+
 YUAN = '元典'
 QCC = '企查查'
 LIMIT = 20
@@ -41,7 +43,7 @@ def request(provider, values, identifier, page, search=False):
         token = hashlib.md5((key + stamp + secret).encode()).hexdigest().upper()
         headers = {'Token': token, 'Timespan': stamp}
         params = dict(key=key, searchKey=identifier, pageIndex=page, pageSize=20)
-    connection = http.client.HTTPSConnection(host, timeout=15)
+    connection = http.client.HTTPSConnection(host, timeout=15, context=_ca_context())
     try:
         connection.request('GET', path + '?' + urlencode(params), headers=headers)
         response = connection.getresponse()
