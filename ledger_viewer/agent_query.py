@@ -72,6 +72,29 @@ def query(store, args):
             raise ValueError('分录不存在，请重新检索。')
         rows = store.voucher_lines(args.entry_id)
         result.update(lines=len(rows), rows=[evidence(r) for r in rows[args.offset:args.offset+args.limit]])
+    elif args.command in ('parties', 'statements', 'bilateral'):
+        from .group_analysis import party_report, statement_analysis, roll_forward
+        if args.command == 'bilateral':
+            from contextlib import closing
+            from .group_analysis import bilateral
+            if not all((args.other, args.first, args.second, args.stamp, args.currency)):
+                raise ValueError('请提供 --other、--first、--second、--stamp、--currency')
+            with closing(LedgerStore.connect_existing(args.other.expanduser())) as other:
+                other.db.execute('BEGIN')
+                if other.path.samefile(store.path) or (store.setting('book_uid') and store.setting('book_uid') == other.setting('book_uid')):
+                    raise ValueError('双边核对需要两本独立账套')
+                rows = bilateral(store, other, args.first,args.second,args.stamp,args.currency)
+                result.update(other_revision=other.setting('data_revision','0'),stamp=args.stamp,currency=args.currency)
+        elif args.command == 'parties':
+            if args.opening:
+                result.update(roll_forward(store,args.opening,args.stamp,args.currency,complete=args.complete))
+            else:
+                result.update(party_report(store, args.stamp, args.currency, months=args.month, movements=bool(args.month) or args.movements))
+            rows = result['rows']
+        else:
+            rows = statement_analysis(store, args.source_id)
+        result.update(total=len(rows), rows=rows[args.offset:args.offset + args.limit],
+                      next_offset=args.offset + args.limit if args.offset + args.limit < len(rows) else None)
     elif args.command == 'issues':
         rows = db.execute("""SELECT i.id,i.title,i.status,count(v.voucher_key) AS count FROM dd_issues i
             LEFT JOIN dd_issue_vouchers v ON i.id=v.issue_id GROUP BY i.id ORDER BY i.id LIMIT ? OFFSET ?""",
@@ -100,7 +123,16 @@ def query(store, args):
 def main(argv=None):
     parser = argparse.ArgumentParser(prog='DudLedger --agent-query', description='只读查账，借贷金额均以元为单位返回两位小数字符串，凭证和分录分开计数。')
     parser.add_argument('book', type=Path)
-    parser.add_argument('command', choices=['scope', 'entries', 'voucher', 'issues', 'issue', 'batches'])
+    parser.add_argument('command', choices=['scope', 'entries', 'voucher', 'issues', 'issue', 'batches', 'parties', 'statements', 'bilateral'])
+    parser.add_argument('--other',type=Path,help='已确认的乙方账套')
+    parser.add_argument('--first',help='甲方名称')
+    parser.add_argument('--second',help='乙方名称')
+    parser.add_argument('--source-id', type=int)
+    parser.add_argument('--stamp', default='')
+    parser.add_argument('--currency', default='')
+    parser.add_argument('--movements', action='store_true')
+    parser.add_argument('--opening', help='推算所用的期初前一日余额日期')
+    parser.add_argument('--complete', action='store_true', help='已核实期间分录完整')
     parser.add_argument('--search', default='')
     parser.add_argument('--by-voucher', action='store_true')
     parser.add_argument('--month', action='append')

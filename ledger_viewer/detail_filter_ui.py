@@ -46,6 +46,10 @@ def condition_label(condition, labels=None):
         text = condition.values[0]
         return '摘要：' + (text[:16] + '…' if len(text) > 16 else text)
     name = (labels or {}).get(condition.column, condition.column)
+    if condition.operator == 'empty':
+        return name + ' 未注明'
+    if condition.operator == 'one_of':
+        return name + ' = ' + '、'.join(condition.values)
     operation = {'gt': '>', 'ge': '≥', 'eq': '=', 'le': '≤', 'lt': '<', 'between': '介于', 'contains': '包含', 'excludes': '不包含'}[condition.operator]
     return name + ' ' + operation + ' ' + ' 至 '.join(condition.values)
 
@@ -131,7 +135,7 @@ class DetailFilterDialog(tk.Toplevel):
         self.start = tk.StringVar(self, values[0])
         self.end = tk.StringVar(self, values[1] if len(values) > 1 else '')
         if self.column in TEXT_COLUMNS:
-            self.operation = condition.operator if condition else 'contains'
+            self.operation = condition.operator if condition and condition.operator not in ('empty','one_of') else 'contains'
             ttk.Label(self.editor, text=f'{self.labels[self.column]}包含关键词').pack(anchor='w', pady=(0, 4))
             entry = ttk.Entry(self.editor, textvariable=self.start, width=34)
             entry.pack(fill='x')

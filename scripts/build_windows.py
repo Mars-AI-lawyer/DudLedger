@@ -13,7 +13,7 @@ from ledger_viewer.store import LedgerStore
 ROOT = Path(__file__).resolve().parents[1]
 WORK = ROOT / 'build' / 'windows'
 DIST = ROOT / 'dist'
-RESOURCES = ('specialist_rules.json', 'skills/dudledger-import/SKILL.md', 'resources/icon-beta.png')
+RESOURCES = ('specialist_rules.json', 'skills/dudledger-import/SKILL.md', 'skills/dudledger-query/SKILL.md', 'resources/icon-beta.png')
 MANUAL = Path('说明书.html')
 SAMPLE_DIR = Path('模拟账套')
 SAMPLE_FILES = tuple(SAMPLE_DIR / f'模拟数据_{kind}.xlsx' for kind in ('序时账', '科目余额表', '资产负债表', '利润表'))

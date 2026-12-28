@@ -16,6 +16,8 @@ a = Analysis(
         (str(stage / 'ledger_viewer' / 'specialist_rules.json'), 'ledger_viewer'),
         (str(stage / 'ledger_viewer' / 'skills' / 'dudledger-import' / 'SKILL.md'),
          'ledger_viewer/skills/dudledger-import'),
+        (str(stage / 'ledger_viewer' / 'skills' / 'dudledger-query' / 'SKILL.md'),
+         'ledger_viewer/skills/dudledger-query'),
     ],
     hiddenimports=['keyring.backends.macOS'],
     hookspath=[], hooksconfig={}, runtime_hooks=[],

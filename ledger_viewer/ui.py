@@ -15,7 +15,7 @@ from tkinter import font as tkfont
 from tkinter import filedialog, messagebox, ttk
 
 from . import __version__, DISPLAY_VERSION
-from . import theme
+from . import theme, group_ui, analysis_ui
 from .workspace import Workspace
 from .account_links import AccountLinks
 from .agent_import import handoff_text
@@ -52,7 +52,7 @@ from .voucher_notes import export_marks_md, list_marks, mark_for_entry, mark_sta
 
 
 FIELD_LABELS = {
-    "date": "日期", "fiscal_year": "会计年度", "period": "期间", "voucher_no": "凭证号", "voucher_type": "凭证字", "account_code": "科目编码",
+    "day": "日（拆列）", "signed_amount": "借正贷负", "date": "日期", "fiscal_year": "会计年度", "period": "期间", "voucher_no": "凭证号", "voucher_type": "凭证字", "account_code": "科目编码",
     "account_name": "科目名称", "summary": "摘要", "debit": "借方金额", "credit": "贷方金额", "amount": "金额（单列）",
     "counterparty": "往来单位", "auxiliary": "辅助核算", "opening_debit": "期初借方",
     "opening_credit": "期初贷方", "period_debit": "本期借方", "period_credit": "本期贷方",
@@ -312,6 +312,10 @@ class SettingsDialog(tk.Toplevel):
         ai_canvas.bind('<Configure>', lambda event: ai_canvas.itemconfigure(ai_content, width=event.width))
         self.bind('<MouseWheel>', lambda event: (ai_canvas if tabs.select() == str(ai_host) else canvas).yview_scroll(-1 if event.delta > 0 else 1, 'units'))
         self.ai_step_heading = tk.StringVar(value='AI 服务与发送范围')
+        connections = group_ui.bar(ai_tab)
+        group_ui.action(connections, 'Agent 接入 · 复制配置指令', lambda: analysis_ui.setup(self))
+        for provider in ('元典','企查查'):
+            group_ui.action(connections, provider+'密钥', lambda name=provider: group_ui.configure(self,name))
         ttk.Label(ai_tab, textvariable=self.ai_step_heading, style='Title.TLabel').pack(anchor='w')
         ttk.Label(ai_tab, text='导入默认在本机完成。使用 AI 时先预览并确认。仅在明确允许切换时才会尝试另一家服务。',
                   wraplength=545, justify='left').pack(anchor='w', pady=5)
@@ -1116,6 +1120,7 @@ class ImportDialog(tk.Toplevel):
         self.grab_set()
         self.sheet = tk.StringVar(value=sheet_name or (self.sheet_names[0] if self.sheet_names else ""))
         self.kind = tk.StringVar(value="明细账／序时账")
+        self.split_year = tk.StringVar(value=str(spec.calendar_year) if spec and spec.calendar_year else "")
         self.header = tk.StringVar(value="1")
         self.columns: list[str] = []
         self.vars: dict[str, tk.StringVar] = {}
@@ -1217,7 +1222,7 @@ class ImportDialog(tk.Toplevel):
         self.refresh_preview(manual=True)
 
     def _editor_signature(self):
-        return (self.sheet.get(), self.kind.get(), self.header.get(),
+        return (self.sheet.get(), self.kind.get(), self.header.get(), self.split_year.get(),
                 tuple((field, var.get()) for field, var in self.vars.items()))
 
     def _offer_ai(self) -> None:
@@ -1318,11 +1323,18 @@ class ImportDialog(tk.Toplevel):
             fields = ("left_item", "left_amount_1", "left_amount_2", "left_amount_3", "right_item", "right_amount_1", "right_amount_2", "right_amount_3") if kind_code == "balance_sheet" else ("left_item", "left_amount_1", "left_amount_2", "left_amount_3")
             self.import_note.configure(text="报表保留原行序、标题和小计；空白金额与零值分开保存，不做勾稽核对。")
         else:
-            fields = ("date", "fiscal_year", "period", "voucher_type", "voucher_no", "account_code", "account_name", "summary", "debit", "credit", "amount", "direction", "counterparty", "auxiliary", "currency", "original_amount", "maker") if kind_code == "entry" else ("account_code", "account_name", "opening_debit", "opening_credit", "opening_balance", "opening_direction", "period_debit", "period_credit", "year_debit", "year_credit", "closing_debit", "closing_credit", "closing_balance", "closing_direction", "direction")
+            fields = ("date", "fiscal_year", "period", "day", "signed_amount", "voucher_type", "voucher_no", "account_code", "account_name", "summary", "debit", "credit", "amount", "direction", "counterparty", "auxiliary", "currency", "original_amount", "maker") if kind_code == "entry" else ("account_code", "account_name", "opening_debit", "opening_credit", "opening_balance", "opening_direction", "period_debit", "period_credit", "year_debit", "year_credit", "closing_debit", "closing_credit", "closing_balance", "closing_direction", "direction")
             self.import_note.configure(text="空白/小计行会跳过；金额单列时须同时选借贷方向列。")
         columns_per_row = 1 if self.parent.controller.font_size >= 17 else 2
+        if kind_code == 'entry':
+            samples = ttk.Frame(self.map_frame)
+            samples.grid(row=0,column=0,columnspan=2,sticky='ew')
+            ttk.Label(samples,text='金额   借 120 ｜ 贷 30     或   贷 ｜ 30     或   +120 / −30（借正贷负）').pack(anchor='w')
+            ttk.Label(samples,text='日期   2025-12-31   或   年 ｜ 月 ｜ 日   或   月 ｜ 日，指定年份').pack(side='left')
+            ttk.Entry(samples,textvariable=self.split_year,width=6).pack(side='left')
         for n, field in enumerate(fields):
             r, c = divmod(n, columns_per_row)
+            r += 1
             cell = ttk.Frame(self.map_frame)
             cell.grid(row=r, column=c, sticky="ew", padx=6, pady=8)
             ttk.Label(cell, text=FIELD_LABELS[field], width=11).pack(side="left")
@@ -1379,7 +1391,8 @@ class ImportDialog(tk.Toplevel):
             return
         try:
             mapping = {field: self.columns.index(var.get()) for field, var in self.vars.items() if var.get() != "不导入"}
-            spec = ImportSpec(self.path, self.sheet.get(), int(self.header.get()), self.kind_code(), mapping)
+            year = int(self.split_year.get() or 0) if 'day' in mapping else 0
+            spec = ImportSpec(self.path, self.sheet.get(), int(self.header.get()), self.kind_code(), mapping, calendar_year=year)
             spec.validate()
         except Exception as exc:
             messagebox.showerror("导入失败", f"没有写入本次数据。\n{exc}", parent=self)
@@ -1447,13 +1460,16 @@ class ImportDialog(tk.Toplevel):
             old_sources = self.parent.store.sources()
             duplicate = any(source["kind"] == spec.kind and source["sheet"] == spec.sheet and
                 (source["sha256"] == result.fingerprint or source["original_path"] == str(spec.path.resolve())) for source in old_sources)
-            if duplicate and not messagebox.askyesno("重新导入", "同一来源工作表已有导入记录。是否替换？原始文件不会修改。", parent=self):
+            if duplicate and not messagebox.askyesno("重新导入", "同一来源工作表已有导入记录。是否备份并替换？旧任务需复核。", parent=self, default="no"):
                 return
             self._set_import_working(True)
             path, stop = self.parent.store.path, self.stop_requested
             def write(cancelled, report):
                 store = LedgerStore.connect_existing(path, readonly=False, cancelled=stop)
                 try:
+                    if duplicate:
+                        from .ledger_integrity import backup
+                        backup(store)
                     return store.import_sheet(spec, replace=duplicate, exclusion_reasons=auto_excluded,
                         expected_fingerprint=result.fingerprint, cancelled=stop,
                         progress=lambda count: report(f"正在写入 {count:,} 行…"))
@@ -1474,12 +1490,14 @@ class ImportDialog(tk.Toplevel):
                     return
                 self.import_now()
                 return
-            count = self.parent.store.import_sheet(spec, exclusion_reasons=auto_excluded)
+            count = self.parent.store.import_sheet(spec, exclusion_reasons=auto_excluded,expected_fingerprint=result.fingerprint)
         except sqlite3.IntegrityError:
-            if not messagebox.askyesno("重新导入", "同一来源工作表已有导入记录。是否用当前列映射替换旧导入记录？原始 Excel 不会修改。", parent=self):
+            if not messagebox.askyesno("重新导入", "同一来源工作表已有导入记录。是否先备份再用当前列映射替换？旧任务需复核。", parent=self, default="no"):
                 return
             try:
-                count = self.parent.store.import_sheet(spec, replace=True, exclusion_reasons=auto_excluded)
+                from .ledger_integrity import backup
+                backup(self.parent.store)
+                count = self.parent.store.import_sheet(spec, replace=True, exclusion_reasons=auto_excluded,expected_fingerprint=result.fingerprint)
             except Exception as exc:
                 messagebox.showerror("替换失败", f"旧导入记录已保留。\n{exc}", parent=self)
                 return
@@ -1516,7 +1534,10 @@ class BatchImportDialog(tk.Toplevel):
         self.tasks = BackgroundTasks(self)
         self._editor = None
         self._needs_key = False
-        templates = parent.store.template_candidates() if parent.store else None
+        templates = parent.store.template_candidates() if parent.store else []
+        panel = getattr(getattr(parent,'workbench',None),'group',None)
+        if panel and panel.project and parent.group_company:
+            templates.extend(panel.project.data.get('templates',[]))
         background = requires_background(paths)
         if not background:
             self.items, self.skipped, self.item_status = inventory(paths, templates, self.stop_requested, lambda _: None)
@@ -1531,6 +1552,10 @@ class BatchImportDialog(tk.Toplevel):
         self.transient(parent)
         body = ttk.Frame(self, padding=12)
         body.pack(fill="both", expand=True)
+        modes = group_ui.bar(body)
+        self.local_button = group_ui.action(modes, '本地 / 手动', self._use_local_mode, True)
+        self.cloud_button = group_ui.action(modes, 'AI 识别勾选表', self._use_ai_mode)
+        ttk.Label(modes, text=('追加至 ' if parent.store else '新建账套  ') + getattr(parent,'group_company','')).pack(side='right')
         self.ai_status = tk.StringVar(value="正在读取工作表…")
         status_label = ttk.Label(body, textvariable=self.ai_status, style="Title.TLabel", wraplength=650)
         status_label.pack(fill="x")
@@ -1655,6 +1680,9 @@ class BatchImportDialog(tk.Toplevel):
                                         style="Accent.TButton" if failed and not self.local_mode else "Quiet.TButton")
             self.agent_button.pack(side="right")
 
+        for button, active in ((self.local_button,self.local_mode),(self.cloud_button,not self.local_mode)):
+            button.configure(style="Accent.TButton" if active else "Quiet.TButton",
+                             state="disabled" if self.working or self._editor else "normal")
         self.menu.delete(0, "end")
         if not self.parent.store:
             self.menu.add_command(label="更改保存位置…", command=self._choose_target)
@@ -1901,7 +1929,15 @@ class BatchImportDialog(tk.Toplevel):
                 lines.append(f"{self.LABELS[review.spec.kind]}；表头第 {review.spec.header_row} 行")
                 if review.report:
                     lines.append(review.report.summary_line())
-                    lines.extend(review.report.examples)
+                    report = review.report
+                    lines.append('原表主体   ' + (report.company or '未注明，请核对归属'))
+                    if report.months:
+                        lines.append(f"期间   {min(report.months)} 至 {max(report.months)}")
+                    if report.original:
+                        lines.extend(["原表片段", *report.original, "转换后"])
+                    lines.extend(report.examples)
+                    if review.spec.kind == 'entry':
+                        lines.append(f"借贷差额 {format_money(report.stats.debit_cents-report.stats.credit_cents, comma=True)} 元 · 可查凭证，期末挂账需逐户余额")
                     if review.report.issues:
                         from collections import Counter
                         alerts = Counter(issue.reason.split("（")[0] for issue in review.report.issues)
@@ -2019,6 +2055,33 @@ class BatchImportDialog(tk.Toplevel):
         if self.parent.store is not self._original_store:
             self.ai_status.set("当前账套已改变，请关闭后重新选择文件。")
             return
+        old_sources = self.parent.store.sources() if self.parent.store else []
+        duplicates = {number for number, (spec, result) in enumerate(work) if any(
+            source["kind"] == spec.kind and source["sheet"] == spec.sheet and
+            (source["sha256"] == result.fingerprint or source["original_path"] == str(spec.path.resolve())) for source in old_sources)}
+        months = set(self.parent.store.entry_months()) if self.parent.store else set()
+        company = self.parent.group_company
+        if not company and self.parent.store:
+            companies = {doc.company for doc in self.parent.workbench.statement.docs.values() if doc.company}
+            company = next(iter(companies)) if len(companies) == 1 else ''
+        warnings = []
+        seen = set()
+        for number, (spec, report) in enumerate(work):
+            token = (report.fingerprint,spec.sheet,spec.kind)
+            if token in seen:
+                messagebox.showerror('同批重复', '同一文件和工作表重复，请取消重复勾选。', parent=self)
+                return
+            seen.add(token)
+            if report.company and company and company != report.company:
+                warnings.append(f'{spec.sheet} 原表主体 {report.company} 与 {company} 不一致，请核对归属')
+            company = company or report.company
+            if number not in duplicates and months.intersection(report.months):
+                warnings.append(f'{spec.sheet} 期间重叠：' + '、'.join(sorted(months.intersection(report.months))[:8]))
+            months.update(report.months)
+            if report.negative or 'signed_amount' in spec.mapping:
+                warnings.append(f"{spec.sheet} 请确认负号按" + ('借正贷负拆列' if 'signed_amount' in spec.mapping else '原借贷列红字保留'))
+        if warnings and not messagebox.askokcancel('核对主体、期间和金额口径','\n'.join(warnings),parent=self,default='cancel'):
+            return
         if self.parent.store is None:
             try:
                 self._target.parent.mkdir(parents=True, exist_ok=True)
@@ -2031,12 +2094,8 @@ class BatchImportDialog(tk.Toplevel):
             if not self.parent.store:
                 return
             self._original_store = self.parent.store
-        old_sources = self.parent.store.sources()
-        duplicates = {number for number, (spec, result) in enumerate(work) if any(
-            source["kind"] == spec.kind and source["sheet"] == spec.sheet and
-            (source["sha256"] == result.fingerprint or source["original_path"] == str(spec.path.resolve())) for source in old_sources)}
         replace = bool(duplicates) and messagebox.askyesno("已有导入记录",
-            f"{len(duplicates)} 个工作表已有导入记录。是否替换这些记录？选择“否”将跳过它们，继续导入其他表。", parent=self)
+            f"{len(duplicates)} 个工作表已有导入记录。替换会先备份并重算凭证分组，旧任务需复核。选择“否”跳过重复表。", parent=self, default="no")
         jobs, skipped = [], []
         for number, (spec, result) in enumerate(work):
             index = next(index for index, (path, sheet, _) in enumerate(self.items) if path == spec.path and sheet == spec.sheet)
@@ -2106,6 +2165,7 @@ class BatchImportDialog(tk.Toplevel):
             self._update_controls()
             self._show_sheet_status()
             if successful:
+                group_ui.guard(self, lambda: self.parent.workbench.group.sync(self.parent.store))()
                 self.parent.show_book_home()
                 self.parent.refresh_integrity()
             if not stopped and (failures or skipped or paused_specs or self.skipped):
@@ -2204,6 +2264,8 @@ class App(AccountLinks, Workspace, tk.Toplevel):
     def __init__(self, controller: "Application"):
         super().__init__(controller)
         self.controller = controller
+        self.group_company = ''
+        self.group_positions = {}
         self.shortcuts = VoucherShortcuts(self)
         self.shortcuts.attach(self)
         self.tasks = BackgroundTasks(self)
@@ -2320,6 +2382,10 @@ class App(AccountLinks, Workspace, tk.Toplevel):
                                            image=self.sidebar_icons["collapse"], compound='left',
                                            command=lambda: self.workbench.show_statement(toggle=True))
         self.statement_toggle.pack(side='right')
+        ttk.Button(toolbar, text='集团', width=0, style='Ghost.TButton',
+                   command=group_ui.guard(self, self.toggle_group)).pack(side='right')
+        ttk.Button(toolbar, text='分析', width=0, style='Ghost.TButton',
+                   command=lambda: analysis_ui.menu(self)).pack(side='right')
         self.integrity_button = ttk.Button(toolbar, command=self.inspect_integrity, width=0, style='Ghost.TButton')
         self.import_cta = RoundedButton(toolbar, text="导入表格", command=self.import_file, variant="primary")
         self.import_cta.pack(side="right")
@@ -2485,6 +2551,7 @@ class App(AccountLinks, Workspace, tk.Toplevel):
         detail_menu.add_command(label="恢复日期顺序", command=self.reset_detail_sort)
         detail_menu.add_command(label="导出所选凭证完整分录 CSV…", command=lambda: self.export_csv(selected=True))
         detail_menu.add_command(label="AI 抽查当前范围…", command=self.begin_review)
+        detail_menu.add_command(label="交给 Agent…", command=group_ui.guard(self, lambda: analysis_ui.tasks(self)))
         detail_menu.add_command(label="复制所选凭证给 Agent…", command=self.copy_agent_query)
         self.detail_more.configure(menu=detail_menu)
         self.detail_mark = ttk.Button(self.detail_actions, text="关注", width=0,
@@ -2780,9 +2847,16 @@ class App(AccountLinks, Workspace, tk.Toplevel):
         if hasattr(self, 'report_tools'):
             self.workbench.page_changed()
 
+    def toggle_group(self):
+        if self.workbench.visible and self.workbench.mode == 'group':
+            return self.workbench.hide()
+        self.workbench.group.show()
+
     def open_book_menu(self, anchor=None):
         menu = tk.Menu(self, tearoff=False)
         menu.add_command(label='追加导入账簿…', command=self.import_file)
+        menu.add_command(label='导入逐户余额…', command=group_ui.guard(self, lambda: analysis_ui.import_aux(self)))
+        menu.add_command(label='Agent 接力与待复核…', command=group_ui.guard(self, lambda: analysis_ui.tasks(self)))
         menu.add_command(label='查看原表与复制金额', command=self._open_original_report)
         menu.add_command(label='打开账套…', command=self.open_book)
         menu.add_command(label='备份账套…', command=self.backup_book)
@@ -3180,6 +3254,15 @@ class App(AccountLinks, Workspace, tk.Toplevel):
         self._check_render_token = None
         self._summary_render_token = None
         self.workbench.statement.save()
+        self.group_company = ''
+        self.mark_search.set('')
+        self.detail_locate_target = None
+        self.detail_voucher_keys = {}
+        self.detail_row_records = {}
+        self.mark_keys = {}
+        self.mark_entry_ids = {}
+        self.selected_mark_key = None
+        self.detail_sort, self.detail_descending = 'date', False
         self.book_context.set("DudLedger")
         self.controller.book_windows.pop(self.store.path.resolve(), None)
         self.store.close()
@@ -3217,11 +3300,11 @@ class App(AccountLinks, Workspace, tk.Toplevel):
         self._page_changed()
         self.status.set("已退出当前账套；可导入 Excel 或打开已有账套。")
 
-    def _use_book(self, path: Path) -> None:
+    def _use_book(self, path: Path, *, prepared=None) -> None:
         if self.store and not self.workbench.flush():
             return
         try:
-            new_store = LedgerStore(path)
+            new_store = prepared or LedgerStore(path)
         except Exception as exc:
             messagebox.showerror("打开失败", str(exc), parent=self)
             return
@@ -3254,7 +3337,7 @@ class App(AccountLinks, Workspace, tk.Toplevel):
         self.balance_source.set("无余额表")
         for choice in self.report_source.values():
             choice.set("无报表")
-        self.title(f"DudLedger · Beta · {path.name}")
+        self.title(f"DudLedger · {self.group_company or 'Beta'} · {path.name}")
         self.refresh_all()
         self.review_panel.refresh()
         self.show_book_home()
@@ -3324,6 +3407,7 @@ class App(AccountLinks, Workspace, tk.Toplevel):
                 self.import_busy = False
                 self.import_owner = None
                 self.refresh_all()
+                group_ui.guard(self, lambda: self.workbench.group.sync(self.store))()
                 self.status.set(f'已移除 {source["filename"]} / {source["sheet"]}；原始文件未改动。')
             def failed(exc):
                 self.import_busy = False
@@ -3332,6 +3416,7 @@ class App(AccountLinks, Workspace, tk.Toplevel):
             self.tasks.submit('remove_source', work, finish, failed)
             return
         self.store.delete_source(source_id)
+        group_ui.guard(self, lambda: self.workbench.group.sync(self.store))()
         self.refresh_all()
         self.refresh_integrity()
         self.status.set(f'已从账套移除 {source["filename"]} / {source["sheet"]}；原始文件未改动。')
@@ -3903,7 +3988,7 @@ class App(AccountLinks, Workspace, tk.Toplevel):
         self.workbench.statement.refresh()
         self.refresh_checks()
         for row in self.store.sources():
-            kind_label = {"entry": "明细", "balance": "科目余额", **REPORT_LABELS}.get(row["kind"], row["kind"])
+            kind_label = {"entry": "明细", "balance": "科目余额", "party_balance": "逐户余额", **REPORT_LABELS}.get(row["kind"], row["kind"])
             record = self.store.precheck_for_source(row["id"])
             precheck_label = record["verdict"] if record is not None else "无历史预检报告（旧版导入）"
             self.source_view.insert("", "end", iid=str(row["id"]), values=(row["filename"], row["sheet"], kind_label, row["row_count"], precheck_label, row["sha256"], row["original_path"]))
@@ -3920,7 +4005,12 @@ class App(AccountLinks, Workspace, tk.Toplevel):
                 return operation(store)
             finally:
                 store.close()
-        self.tasks.submit(key, work, done,
+        original = self.store
+        revision = original.setting("data_revision")
+        def current(result):
+            if self.store is original and original.setting("data_revision") == revision:
+                done(result)
+        self.tasks.submit(key, work, current,
             lambda exc: self.status.set(f"读取失败，可重试：{exc}"))
 
     def refresh_summary(self):
@@ -4471,7 +4561,8 @@ class App(AccountLinks, Workspace, tk.Toplevel):
         dialog.ledger_app = self
         dialog.voucher_key = voucher_key(target)
         dialog.voucher_entry_id = entry_id
-        dialog.title(f'记账凭证 · {target["fiscal_year"]}年{target["period"]}期 {target["voucher_type"]}{target["voucher_no"]}')
+        scope_title = ' · '.join(filter(None,(self.group_company,self.store.path.stem))) if self.group_company else ''
+        dialog.title((scope_title+' · ' if scope_title else '')+f'记账凭证 · {target["fiscal_year"]}年{target["period"]}期 {target["voucher_type"]}{target["voucher_no"]}')
         dialog.minsize(620, 240)
         panel = self.workbench.statement
         voucher_top = ttk.Frame(dialog, padding=(10, 8))

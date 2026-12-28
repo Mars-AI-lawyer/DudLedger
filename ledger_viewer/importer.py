@@ -577,6 +577,7 @@ class ImportSpec:
     data_start_row: int = 0
     data_end_row: int = 0
     excluded_rows: tuple[int, ...] = ()
+    calendar_year: int = 0
 
     def with_extra_exclusions(self, extra: tuple[int, ...]) -> "ImportSpec":
         merged = tuple(sorted(set(self.excluded_rows) | {row for row in extra if row > self.header_row}))
@@ -610,10 +611,16 @@ class ImportSpec:
             if not ("account_code" in self.mapping or "account_name" in self.mapping):
                 raise ValueError("至少映射科目编码或科目名称")
             needed = ("debit", "credit") if self.kind == "entry" else ("closing_debit", "closing_credit", "closing_balance")
-            if not any(field in self.mapping for field in needed):
+            if self.kind == "entry" and "signed_amount" in self.mapping:
+                if {"debit", "credit", "amount", "direction"} & self.mapping.keys():
+                    raise ValueError("借正贷负与其他金额表样只能选一种")
+            elif not any(field in self.mapping for field in needed):
                 # 序时账/明细账允许“单列金额 + 借贷方向”的画法（用友等导出格式）
                 if not (self.kind == "entry" and "amount" in self.mapping and "direction" in self.mapping):
                     raise ValueError("至少映射一个借方或贷方金额列，或同时映射“金额”与“借贷方向”列")
+        if self.kind == "entry" and 'day' in self.mapping:
+            if 'date' in self.mapping or 'period' not in self.mapping or ('fiscal_year' not in self.mapping and not 1000 <= self.calendar_year <= 9999):
+                raise ValueError('拆列日期请选月、日和年度列或指定年份，并取消日期列')
         if self.kind == "entry" and "amount" in self.mapping and "direction" not in self.mapping:
             raise ValueError("单列金额必须同时映射借贷方向列，避免猜测借贷方向")
         if self.kind == "balance" and "closing_balance" in self.mapping and not ({"direction", "closing_direction"} & set(self.mapping)):
@@ -832,7 +839,7 @@ def classify_rows(spec: ImportSpec, formulas: dict[tuple[int, int], str] | None 
                     if "amount" in spec.mapping and "direction" in spec.mapping:
                         amount_cells = (mapped(row, "amount", row_no), None)
                     else:
-                        amount_cells = (mapped(row, "debit", row_no) if "debit" in spec.mapping else None,
+                        amount_cells = (mapped(row, "signed_amount", row_no) if "signed_amount" in spec.mapping else mapped(row, "debit", row_no) if "debit" in spec.mapping else None,
                                         mapped(row, "credit", row_no) if "credit" in spec.mapping else None)
                     if any(value is not None and str(value).strip() not in ("", "—", "-", "–") for value in amount_cells):
                         raise _Pending("有金额但没有科目，且上方没有可继承的科目行")
@@ -841,7 +848,10 @@ def classify_rows(spec: ImportSpec, formulas: dict[tuple[int, int], str] | None 
             values["account_code"] = code
             values["account_name"] = name
             if spec.kind == "entry":
-                if "amount" in spec.mapping and "direction" in spec.mapping:
+                if "signed_amount" in spec.mapping:
+                    signed = money(values["signed_amount"])
+                    debit, credit = max(0, signed), max(0, -signed)
+                elif "amount" in spec.mapping and "direction" in spec.mapping:
                     # 单列金额：方向“借”计入借方、“贷”计入贷方；零金额行不需要方向
                     single = money(mapped(row, "amount", row_no))
                     if single == 0:
@@ -860,6 +870,16 @@ def classify_rows(spec: ImportSpec, formulas: dict[tuple[int, int], str] | None 
                     warnings.append(f"日期无法识别（{raw_date!r}），已按原文保留；请核对期间归属")
                 explicit_year = year_text(mapped(row, "fiscal_year", row_no)) if "fiscal_year" in spec.mapping else ""
                 explicit_period = period_text(mapped(row, "period", row_no)) if "period" in spec.mapping else ""
+                if "day" in spec.mapping:
+                    try:
+                        parts = [text_value(values.get(key)) for key in ("fiscal_year", "period", "day")]
+                        if "fiscal_year" not in spec.mapping:
+                            parts[0] = str(spec.calendar_year)
+                        if not all(v.isdigit() for v in parts) or len(parts[0]) != 4:
+                            raise ValueError
+                        explicit_date = dt.date(*map(int, parts)).isoformat()
+                    except ValueError:
+                        raise _Pending("拆列日期不完整或无效，请核对年、月、日")
                 explicit_type = text_value(values.get("voucher_type"))
                 explicit_no = text_value(values.get("voucher_no"))
                 derived_year, derived_period = period_from_date(explicit_date)

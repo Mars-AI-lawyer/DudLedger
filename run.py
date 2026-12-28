@@ -2,6 +2,9 @@ import sys
 
 
 def main():
+    if sys.argv[1:2] == ["--agent-task"]:
+        from ledger_viewer.agent_tasks import main as task_main
+        return task_main(sys.argv[2:])
     if sys.argv[1:2] == ["--agent-query"]:
         from ledger_viewer.agent_query import main as query_main
         return query_main(sys.argv[2:])

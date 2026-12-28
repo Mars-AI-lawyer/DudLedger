@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from uuid import uuid4
 from pathlib import Path
 
 from .ledger_integrity import KEY_SQL, regroup
@@ -54,6 +55,12 @@ CREATE TABLE IF NOT EXISTS entries (
  currency TEXT NOT NULL DEFAULT '', original_amount TEXT NOT NULL DEFAULT '',
  maker TEXT NOT NULL DEFAULT '',
  debit_cents INTEGER NOT NULL, credit_cents INTEGER NOT NULL, raw_json TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS party_balances (
+ source_id INTEGER NOT NULL REFERENCES sources(id) ON DELETE CASCADE, row_no INTEGER NOT NULL,
+ stamp TEXT NOT NULL, currency TEXT NOT NULL, account TEXT NOT NULL, party TEXT NOT NULL,
+ direction TEXT NOT NULL, cents INTEGER NOT NULL, raw_json TEXT NOT NULL,
+ PRIMARY KEY(source_id, row_no), UNIQUE(stamp,currency,account,party)
 );
 CREATE TABLE IF NOT EXISTS balances (
  id INTEGER PRIMARY KEY, source_id INTEGER NOT NULL REFERENCES sources(id),
@@ -142,11 +149,15 @@ def match_origin(search, by_voucher):
 
 
 class LedgerStore:
-    def __init__(self, path: Path):
+    def __init__(self, path: Path, *, existing_only=False):
         self.path = Path(path)
-        self.path.parent.mkdir(parents=True, exist_ok=True)
+        if not existing_only:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
         existing = self.path.exists() and self.path.stat().st_size > 0
-        self.db = sqlite3.connect(self.path, timeout=0.1)
+        if existing_only and not existing:
+            raise ValueError('目标账套已失效，请重新定位')
+        self.db = (sqlite3.connect(self.path.resolve().as_uri() + '?mode=rw', uri=True, timeout=0.1)
+                   if existing_only else sqlite3.connect(self.path, timeout=0.1))
         self.db.row_factory = sqlite3.Row
         try:
             if existing and not self.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='ledger_meta'").fetchone():
@@ -194,6 +205,8 @@ class LedgerStore:
             if version != "legal-ledger-viewer-v7":
                 self.db.execute("UPDATE ledger_meta SET value='legal-ledger-viewer-v7' WHERE key='format'")
             self.db.execute("CREATE INDEX IF NOT EXISTS ix_entries_voucher_period ON entries(fiscal_year,period,voucher_type,voucher_no)")
+            if not self.setting('book_uid'):
+                self.db.execute("INSERT OR IGNORE INTO ledger_meta VALUES('setting:book_uid',?)", (uuid4().hex,))
             self.db.commit()
         except Exception:
             self.db.close()
@@ -355,7 +368,7 @@ class LedgerStore:
                     self.db.execute("DELETE FROM sources WHERE id=?", (old["id"],))
             cur = self.db.execute(
                 "INSERT INTO sources(kind,filename,original_path,sheet,sha256,mapping_json) VALUES(?,?,?,?,?,?)",
-                (spec.kind, spec.path.name, str(spec.path.resolve()), spec.sheet, digest, json.dumps({"header_row": spec.header_row, "mapping": spec.mapping, "headers": [text_value(value) for value in headers]}, ensure_ascii=False)),
+                (spec.kind, spec.path.name, str(spec.path.resolve()), spec.sheet, digest, json.dumps({"header_row": spec.header_row, "calendar_year": spec.calendar_year, "mapping": spec.mapping, "headers": [text_value(value) for value in headers]}, ensure_ascii=False)),
             )
             source_id = cur.lastrowid
             count = 0
@@ -433,8 +446,8 @@ class LedgerStore:
             """INSERT INTO import_templates(kind,sheet_label,header_signature,mapping_json)
                VALUES(?,?,?,?)
                ON CONFLICT(kind, header_signature) DO UPDATE SET
-                 used_count=used_count+1, last_used_at=CURRENT_TIMESTAMP""",
-            (spec.kind, spec.sheet[:80], signature,
+                 used_count=used_count+1, last_used_at=CURRENT_TIMESTAMP, mapping_json=excluded.mapping_json, sheet_label=excluded.sheet_label""",
+            (spec.kind, f"{spec.sheet} · {len(headers)} 列"[:80], signature,
              json.dumps({"mapping": spec.mapping, "header_row": spec.header_row}, ensure_ascii=False)),
         )
 

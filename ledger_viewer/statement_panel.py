@@ -117,7 +117,7 @@ class StatementPanel(ttk.Frame):
         company = next(iter(companies)) if len(companies) == 1 else '多家编制单位' if companies else ''
         periods = list(self.app.period_options)
         coverage = ' — '.join(dict.fromkeys((periods[0], periods[-1]))) if periods else ''
-        self.app.book_context.set('   /   '.join(filter(None, (company, store.path.stem, coverage))))
+        self.app.book_context.set('   /   '.join(filter(None, (getattr(self.app,'group_company','') or company, store.path.stem, coverage))))
         if not self.period and self.source_id not in self.docs:
             preferred = [doc for doc in self.docs.values() if doc.kind == self.kind] or list(self.docs.values())
             self.period = max((doc.period.key for doc in preferred), key=period_order, default='')

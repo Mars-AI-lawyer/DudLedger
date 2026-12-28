@@ -263,8 +263,9 @@ class AccountLinks:
         self.detail_selection.checked.update(state['checked'])
         self.detail_selection.refresh()
         view, row = state['view'], state['row']
+        active_store = self.store
         def restore():
-            if self.store and self.current_page() == state['page']:
+            if self.store is active_store and self.store and self.current_page() == state['page']:
                 if row and view.exists(row):
                     if state['panel'] and view is self.detail_view:
                         # Treeview queues a selection event even for a programmatic restore.

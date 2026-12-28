@@ -34,6 +34,10 @@ def make_condition(column: str, operator: str, *values: str) -> EntryCondition:
     if column not in FILTER_COLUMNS:
         raise ValueError("请选择可筛选的列")
     if column in TEXT_COLUMNS:
+        if column == 'currency' and operator == 'empty' and not values:
+            return EntryCondition(column,operator,('',))
+        if column == 'counterparty' and operator == 'one_of' and values and all(values):
+            return EntryCondition(column, operator, tuple(values))
         if operator not in ("contains", "excludes", "eq") or len(values) != 1 or not values[0].strip():
             raise ValueError("请输入要匹配的文字")
         return EntryCondition(column, operator, (values[0].strip(),))
@@ -95,6 +99,11 @@ def _cents_comparison(expression: str, operator: str, value: str) -> tuple[str, 
 def condition_clause(condition: EntryCondition) -> tuple[str, list]:
     column, operator, values = condition
     if column in TEXT_COLUMNS:
+        if column == 'currency' and operator == 'empty':
+            return "e.currency=''", []
+        if column == 'counterparty' and operator == 'one_of':
+            import json
+            return 'e.counterparty IN (SELECT value FROM json_each(?))', [json.dumps(values)]
         expression = f"lower({TEXT_COLUMNS[column]})"
         if operator == "eq":
             return f"{expression} = lower(?)", list(values)

@@ -263,6 +263,8 @@ class RightWorkbench(ttk.Frame):
         app.navigation_tooltip.attach(self.grip, lambda: '左右拖动，调整主区域和工具区的宽度')
         self._build_issues(self)
         self.statement = StatementPanel(self)
+        from .group_ui import GroupPanel
+        self.group = GroupPanel(self)
 
     @property
     def issues_visible(self):
@@ -295,6 +297,9 @@ class RightWorkbench(ttk.Frame):
         header = ttk.Frame(self.directory_body)
         header.pack(fill='x')
         ttk.Label(header, text='尽调问题', style="Title.TLabel").pack(side='left')
+        from . import analysis_ui, group_ui
+        ttk.Button(header, text='Agent 待复核', style='Quiet.TButton', width=0,
+                   command=group_ui.guard(self,lambda: analysis_ui.tasks(self.app))).pack(side='right')
         search = ttk.Entry(self.directory_body, textvariable=self.search)
         search.pack(fill='x', pady=4)
         self.new_button = ttk.Button(self.directory_body, text='新建问题', style="Accent.TButton", command=self.new_issue)
@@ -672,6 +677,14 @@ class RightWorkbench(ttk.Frame):
         return self._rehost(False)
 
     def layout(self):
+        group = getattr(self, 'group', None)
+        group_visible = self.visible and self.mode == 'group'
+        if group is not None and not group_visible and group.winfo_manager():
+            group.grid_remove()
+            if not self.statement.visible:
+                self.top.grid()
+            if not self.app.store and hasattr(self.app,'welcome'):
+                self.app.welcome.place(in_=self.app.content, relwidth=1, relheight=1)
         if self.statement.visible:
             self.top.grid_remove()
             self.calc_body.grid_remove()
@@ -684,6 +697,15 @@ class RightWorkbench(ttk.Frame):
             self.statement.full = False
             self.statement.grid_remove()
             self.top.grid()
+        if group_visible and not group.winfo_manager():
+            self.top.grid_remove()
+            self.calc_body.grid_remove()
+            if not self.detached:
+                self.issue_body.grid_remove()
+            self.group.grid(row=0, column=0, rowspan=2, sticky='nsew')
+            self.group.lift()
+            if not self.app.store:
+                self.app.welcome.place(in_=self.app.main_area, relwidth=1, relheight=1)
         if hasattr(self.app, 'table_fit'):
             self.app.table_fit.schedule()
         if not self.visible:
@@ -694,7 +716,7 @@ class RightWorkbench(ttk.Frame):
             return
         available = self.app.content.winfo_width()
         lower, upper = tool_width_limits(available, self.mode)
-        desired = self.calculator_width
+        desired = getattr(self,"group_width",350) if self.mode == "group" else self.calculator_width
         if self.mode == 'issues':
             desired = self.width or min(420, (available - TOOL_GRIP_WIDTH) * 7 // 16)
         elif self.mode == 'statement':
@@ -749,12 +771,16 @@ class RightWorkbench(ttk.Frame):
             self.width = width
         elif self.mode == 'statement':
             self.statement.width = width
+        elif self.mode == 'group':
+            self.group_width = width
         else:
             self.calculator_width = width
         self.layout()
 
     def reset(self):
         self.statement.reset()
+        self.active_tools = self.last_tools = None
+        self.calc_source.set('')
         if self.draft:
             self.draft.dispose()
         self.draft = None

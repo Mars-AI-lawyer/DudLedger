@@ -102,6 +102,10 @@ class PrecheckResult:
     excluded_samples: list[RowDecision] = field(default_factory=list)
     examples: list[str] = field(default_factory=list)
     numbers: dict = field(default_factory=dict)
+    months: set = field(default_factory=set)
+    original: list = field(default_factory=list)
+    negative: bool = False
+    company: str = ""
 
     @property
     def blocked(self) -> bool:
@@ -173,7 +177,19 @@ def precheck(spec: ImportSpec, *, cancelled=None, progress=None) -> PrecheckResu
     pending_rows: list[int] = []
     samples: list[RowDecision] = []
     examples, numbers = [], {}
+    months, original, negative = set(), [], False
     header_labels = _header_labels(spec)
+    company = ''
+    if spec.header_row > 1:
+        import re
+        for n, raw in rows(spec.path, spec.sheet):
+            if n >= min(spec.header_row, 31):
+                break
+            found = re.search(r'(?:编制单位|企业名称|单位名称|公司名称)\s*[:：]\s*(.+?)(?=\s{2,}|币种|金额单位|单位[:：]|$)',
+                              '  '.join(text_value(v) for v in raw if v is not None))
+            if found:
+                company = found[1].strip()
+                break
 
     debit_total = credit_total = 0
     pending_decisions: list[RowDecision] = []
@@ -185,9 +201,16 @@ def precheck(spec: ImportSpec, *, cancelled=None, progress=None) -> PrecheckResu
         if decision.disposition == DISPOSITION_IMPORT:
             stats.imported_rows += 1
             data = decision.data or {}
+            if spec.kind == "entry":
+                if data["fiscal_year"] and data["period"]:
+                    months.add(f"{data['fiscal_year']}-{data['period'].zfill(2)}")
+                negative |= min(data['debit_cents'], data['credit_cents']) < 0
             if len(examples) < 3:
+                import json
+                cells_raw = json.loads(data.get('raw_json') or '[]')
+                original.append(f"第 {decision.row_no} 行    " + " ｜ ".join(str(v)[:60] for v in cells_raw[:40]))
                 from .importer import format_money
-                cells = [str(data.get(k) or '')[:42] for k in ('date','voucher_type','voucher_no','account_code','account_name','summary','left_item','right_item')]
+                cells = [str(data.get(k) or '')[:42] for k in ('date','voucher_type','voucher_no','account_code','account_name','counterparty','summary','left_item','right_item')]
                 labels = {'debit_cents': '借', 'credit_cents': '贷', 'period_debit_cents': '本期借',
                           'period_credit_cents': '本期贷', 'left_amount_1_cents': '金额'}
                 cells.extend(label + ' ' + format_money(data[k], True) for k, label in labels.items() if data.get(k))
@@ -243,7 +266,7 @@ def precheck(spec: ImportSpec, *, cancelled=None, progress=None) -> PrecheckResu
         check_cancelled(cancelled)
     if stats.imported_rows == 0 and stats.pending_rows == 0:
         issues.append(PrecheckIssue(SEVERITY_CRITICAL, "没有识别到任何可导入的数据行，请检查表头和列映射", action="返回调整表头行或列设置"))
-    return PrecheckResult(spec, fingerprint, stats, issues, pending_rows, samples, examples, numbers)
+    return PrecheckResult(spec, fingerprint, stats, issues, pending_rows, samples, examples, numbers, months, original, negative, company)
 
 
 def _header_labels(spec: ImportSpec) -> dict[int, str]:
