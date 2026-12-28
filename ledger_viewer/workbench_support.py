@@ -19,6 +19,9 @@ TOOL_GRIP_WIDTH = 12
 
 def tool_width_limits(available, mode):
     usable = max(2, available - TOOL_GRIP_WIDTH)
+    if mode == 'statement':
+        lower = min(304, usable // 2)
+        return lower, max(lower, usable - 430)
     tool_minimum = min(300 if mode == 'issues' else 260, max(1, usable * 3 // 8))
     main_minimum = min(400, usable // 2)
     return tool_minimum, usable - main_minimum

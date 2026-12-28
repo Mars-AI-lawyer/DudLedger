@@ -27,6 +27,7 @@ class WorkspaceTableFit:
     def __init__(self, app, views):
         self.app = app
         self.views = views
+        self.entry_order = None
         self.saved = {}
         self.applied = {}
         self.scroll = {}
@@ -45,8 +46,34 @@ class WorkspaceTableFit:
         if self.job is None:
             self.job = self.app.after_idle(self.fit)
 
+    def _statement_columns(self):
+        view = self.app.detail_view
+        current = tuple(view.cget('displaycolumns'))
+        if not self.app.workbench.statement.visible:
+            if self.entry_order:
+                if set(current) == set(self.entry_order):
+                    view.configure(displaycolumns=self.entry_order)
+                self.entry_order = None
+            return
+        if not self.entry_order or set(current) != set(self.entry_order):
+            self.entry_order = current
+        width = view.winfo_width()
+        if width < 510:
+            priority = ('voucher', 'name', 'debit', 'credit', 'summary', 'date')
+        elif width < 660:
+            priority = ('voucher', 'summary', 'name', 'debit', 'credit', 'date')
+        else:
+            priority = ('date', 'voucher', 'summary', 'name', 'debit', 'credit')
+        ordered = tuple(k for k in priority if k in current) + tuple(k for k in self.entry_order if k not in priority)
+        if ordered != current:
+            view.configure(displaycolumns=ordered)
+            view.dashed_grid.schedule()
+            view.cell_tools.schedule()
+
     def fit(self):
         self.job = None
+        if hasattr(self.app, 'detail_view'):
+            self._statement_columns()
         if not self.app.workbench.visible:
             for view, widths in self.saved.items():
                 for key, width in widths.items():
@@ -69,6 +96,14 @@ class WorkspaceTableFit:
                 if key not in saved or (key in previous and current != previous[key]):
                     saved[key] = current
             minima = {key: readable_minimum(key, view.column(key, 'minwidth')) for key in keys}
+            if self.entry_order and view is self.app.detail_view:
+                # Keep both amounts close together. Every other field remains horizontally reachable.
+                width = view.winfo_width()
+                minima['name'] = max(78, min(140, width // 6))
+                minima['summary'] = max(100, min(220, width - 450 if width < 660 else width - 565))
+                for key in ('debit', 'credit'):
+                    minima[key] = max(100, getattr(self.app, 'entry_amount_width', 0))
+                minima = {key: minima[key] for key in keys}
             space = max(0, view.winfo_width() - 2 - sum(minima.values()))
             flexible = {key: max(0, saved[key] - minima[key]) for key in keys}
             total = sum(flexible.values())
@@ -77,6 +112,8 @@ class WorkspaceTableFit:
             fraction = min(1, space / total) if total else 0
             for key in keys:
                 width = minima[key] + int(flexible[key] * fraction)
+                if self.entry_order and view is self.app.detail_view and key in ('name', 'summary', 'debit', 'credit'):
+                    width = max(width, view.column(key, 'minwidth'))
                 view.column(key, width=width)
                 previous[key] = width
             if sum(view.column(key, 'width') for key in keys) <= view.winfo_width() - 2:

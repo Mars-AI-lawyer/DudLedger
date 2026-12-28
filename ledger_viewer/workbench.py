@@ -6,6 +6,7 @@ from tkinter import messagebox, simpledialog, ttk
 from . import issue_store as data
 from . import theme
 from .importer import format_money
+from .statement_panel import StatementPanel
 from .voucher_notes import voucher_key
 from .workbench_support import TOOL_GRIP_WIDTH, link_feedback, ordered_issue_choices, tool_width_limits
 
@@ -238,6 +239,7 @@ class RightWorkbench(ttk.Frame):
         self.columnconfigure(0, weight=1)
         self.rowconfigure(1, weight=1)
         top = ttk.Frame(self, padding=(8, 4))
+        self.top = top
         top.grid(row=0, column=0, sticky='ew')
         self.heading = tk.StringVar(value='问题工作台')
         ttk.Label(top, textvariable=self.heading, style="Title.TLabel").pack(side='left')
@@ -251,12 +253,16 @@ class RightWorkbench(ttk.Frame):
         self.calc_source_label = ttk.Label(self.calc_body, textvariable=self.calc_source, padding=8, wraplength=420)
         self.calc_source_label.grid(row=0, column=0, sticky='ew')
         self.calc_hosts = {}
-        self.grip = ttk.Frame(app.content, width=TOOL_GRIP_WIDTH, cursor='sb_h_double_arrow', style='Resize.TFrame')
+        self.grip = ttk.Frame(app.content, width=TOOL_GRIP_WIDTH, cursor='sb_h_double_arrow')
+        divider = ttk.Frame(self.grip, style='Resize.TFrame')
+        divider.place(relx=.5, width=1, relheight=1)
+        divider.bindtags(self.grip.bindtags())
         self.grip.bind('<ButtonPress-1>', self._start_resize)
         self.grip.bind('<B1-Motion>', self._resize)
         self.grip.bind('<ButtonRelease-1>', self._finish_resize)
         app.navigation_tooltip.attach(self.grip, lambda: '左右拖动，调整主区域和工具区的宽度')
         self._build_issues(self)
+        self.statement = StatementPanel(self)
 
     @property
     def issues_visible(self):
@@ -490,6 +496,22 @@ class RightWorkbench(ttk.Frame):
         self.calc_hosts[name] = holder
         return frame
 
+    def show_statement(self, *, toggle=False, full=False):
+        if not self.app.store:
+            return False
+        if toggle and self.statement.visible:
+            return self.hide()
+        if not self.flush():
+            return False
+        if full:
+            self.statement.remember()
+            self.statement.full = True
+        self.mode = 'statement'
+        self.visible = True
+        self.app._resize_workspace()
+        self.statement.display()
+        return True
+
     def set_calculator(self, tools, name, reveal=False):
         if not reveal and self.visible and self.mode == 'calculator' and tools is self.active_tools:
             return self.hide()
@@ -539,7 +561,7 @@ class RightWorkbench(ttk.Frame):
     def toggle(self):
         if self.detached:
             return self.show()
-        return self.hide() if self.visible and self.mode == 'issues' else self.show()
+        return self.hide() if self.visible and self.mode == 'issues' else self.show(reset_directory=self.mode != 'statement')
 
     def show(self, reset_directory=True):
         if not self.app.store:
@@ -650,6 +672,18 @@ class RightWorkbench(ttk.Frame):
         return self._rehost(False)
 
     def layout(self):
+        if self.statement.visible:
+            self.top.grid_remove()
+            self.calc_body.grid_remove()
+            if not self.detached:
+                self.issue_body.grid_remove()
+            self.statement.grid(row=0, column=0, rowspan=2, sticky='nsew')
+            self.statement.lift()
+        elif self.statement.winfo_manager():
+            self.statement.save()
+            self.statement.full = False
+            self.statement.grid_remove()
+            self.top.grid()
         if hasattr(self.app, 'table_fit'):
             self.app.table_fit.schedule()
         if not self.visible:
@@ -663,10 +697,12 @@ class RightWorkbench(ttk.Frame):
         desired = self.calculator_width
         if self.mode == 'issues':
             desired = self.width or min(420, (available - TOOL_GRIP_WIDTH) * 7 // 16)
+        elif self.mode == 'statement':
+            desired = self.statement.width or min(550, max(390, self.app.winfo_width() // 3))
         width = max(lower, min(upper, desired))
         self.configure(width=width)
         self.grid_propagate(False)
-        if self.mode == 'issues' and self.app.current_page() == 'marks':
+        if (self.mode == 'issues' and self.app.current_page() == 'marks') or (self.mode == 'statement' and self.statement.full):
             self.grip.grid_remove()
             self.grid(row=0, column=0, columnspan=3, sticky='nsew')
             self.lift()
@@ -683,8 +719,15 @@ class RightWorkbench(ttk.Frame):
 
     def _finish_resize(self, _event):
         self._resize_start = None
+        if self.statement.visible:
+            self.statement.save()
 
     def _nav_state(self):
+        if hasattr(self.app, 'statement_toggle'):
+            self.app.statement_toggle.state(['selected' if self.statement.visible else '!selected'])
+            for page, button in zip(self.app.page_ids, self.app.nav_buttons):
+                active = page == 'reports' if self.statement.full else page == self.app.current_page()
+                button.state(['selected' if active else '!selected'])
         if hasattr(self.app, 'workbench_button'):
             if hasattr(self.app, 'update_workbench_presentation'):
                 self.app.update_workbench_presentation()
@@ -704,11 +747,14 @@ class RightWorkbench(ttk.Frame):
         width = max(minimum, min(maximum, desired))
         if self.mode == 'issues':
             self.width = width
+        elif self.mode == 'statement':
+            self.statement.width = width
         else:
             self.calculator_width = width
         self.layout()
 
     def reset(self):
+        self.statement.reset()
         if self.draft:
             self.draft.dispose()
         self.draft = None

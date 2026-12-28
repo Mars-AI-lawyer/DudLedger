@@ -1,4 +1,4 @@
-"""Warm, quiet desktop styling shared by the ledger workspace and dialogs.
+"""Neutral desktop styling shared by the ledger workspace and dialogs.
 
 Design tokens are centralized here: colors, fonts, spacing, radius.
 All widgets should import tokens from this module instead of hardcoding values.
@@ -13,29 +13,29 @@ from tkinter import font as tkfont, ttk
 # ---------------------------------------------------------------------------
 
 # Background layers
-CANVAS = "#FAF9F5"          # main window background
-SIDEBAR = "#F0EEE6"         # sidebar background
+CANVAS = "#FFFFFF"          # main window background
+SIDEBAR = "#F7F7F8"         # sidebar background
 SURFACE = "#FFFFFF"         # tables, entries, cards
-SUNKEN = "#F5F3EC"          # toolbars, table headers, recessed areas
-HOVER = "#ECE9E1"           # generic hover fill (ghost buttons, list rows)
-SELECTED = "#E2DED3"        # nav / segment selected fill
-ACCENT_SOFT = "#F1E3DD"     # terracotta tint for navigation/badges, not table states
+SUNKEN = "#F8F9FA"          # toolbars, table headers, recessed areas
+HOVER = "#EEEFF1"           # generic hover fill (ghost buttons, list rows)
+SELECTED = "#E8E8EB"        # nav / segment selected fill
+ACCENT_SOFT = "#E6ECF3"     # charcoal tint for navigation/badges, not table states
 
 # Text layers
-INK = "#30302C"             # primary text
-INK_SOFT = "#53524C"        # secondary text
+INK = "#1E2024"             # primary text
+INK_SOFT = "#474B52"        # secondary text
 MUTED = "#6B6962"           # hint text; >= 4.5:1 on Canvas and Sidebar
-DISABLED = "#77746C"        # readable disabled text, with a recessed fill
+DISABLED = "#72757C"        # readable disabled text, with a recessed fill
 
 # Border layers
-BORDER = "#E3E0D7"          # default hairline
-BORDER_STRONG = "#D4D0C6"   # entry / button outline
+BORDER = "#E5E6E9"          # default hairline
+BORDER_STRONG = "#D6D7DB"   # entry / button outline
 
 # Accent & status
-ACCENT = "#A65036"          # terracotta primary
-ACCENT_HOVER = "#92482F"
-ACCENT_PRESSED = "#82412D"
-ACCENT_INK = "#873F2C"      # selected-state text
+ACCENT = "#242529"          # charcoal primary
+ACCENT_HOVER = "#36383E"
+ACCENT_PRESSED = "#151619"
+ACCENT_INK = "#17181B"      # selected-state text
 SUCCESS = "#356348"
 WARNING = "#8A6D1A"
 DANGER = "#9E3B2E"
@@ -45,7 +45,7 @@ FOCUS_RING = "#315F78"      # keyboard focus, deliberately cooler than hover
 # Table states are separate channels. In particular, a native selected row,
 # a checked voucher, a followed voucher and a rectangular cell range must not
 # share Accent Soft as a catch-all background.
-TABLE_SELECTED = "#E7ECEF"
+TABLE_SELECTED = "#E7F0FA"
 TABLE_SELECTED_INK = INK
 TABLE_CHECKED = "#E8F0EA"
 TABLE_CHECKED_INK = "#2F5940"
@@ -186,15 +186,15 @@ def configure_theme(root):
               background=[("disabled", SUNKEN), ("pressed", SELECTED), ("active", HOVER)],
               foreground=[("disabled", DISABLED)],
               bordercolor=[("focus", FOCUS_RING)])
-    # Primary: solid terracotta, exactly one per view
-    primary_map_bg = [("disabled", "#DDD5CB"), ("pressed", ACCENT_PRESSED), ("active", ACCENT_HOVER)]
+    # Primary: solid charcoal, exactly one per view
+    primary_map_bg = [("disabled", "#DADDE0"), ("pressed", ACCENT_PRESSED), ("active", ACCENT_HOVER)]
     primary_map_fg = [("disabled", MUTED), ("!disabled", "#FFFFFF")]
     style.configure("Primary.TButton", background=ACCENT, foreground="#FFFFFF",
-                    padding=PAD_PRIMARY, borderwidth=0, relief="flat", focuscolor="#E6BCAB")
+                    padding=PAD_PRIMARY, borderwidth=0, relief="flat", focuscolor="#BFCBDC")
     style.map("Primary.TButton", background=primary_map_bg, foreground=primary_map_fg)
     # Accent.TButton kept as a full alias of Primary (test compatibility)
     style.configure("Accent.TButton", background=ACCENT, foreground="#FFFFFF",
-                    padding=PAD_PRIMARY, borderwidth=0, relief="flat", focuscolor="#E6BCAB")
+                    padding=PAD_PRIMARY, borderwidth=0, relief="flat", focuscolor="#BFCBDC")
     style.map("Accent.TButton", background=primary_map_bg, foreground=primary_map_fg)
     # Ghost: borderless, hover reveals a soft fill
     style.configure("Ghost.TButton", padding=(SPACE_2, 5), background=CANVAS,
@@ -218,7 +218,7 @@ def configure_theme(root):
     style.configure("TEntry", fieldbackground=SURFACE, padding=6, borderwidth=1,
                     bordercolor=BORDER_STRONG, lightcolor=BORDER_STRONG, darkcolor=BORDER_STRONG)
     style.map("TEntry", bordercolor=[("focus", FOCUS_RING)])
-    style.configure("TCombobox", fieldbackground=SURFACE, background="#F0EEE8", padding=5, arrowsize=12)
+    style.configure("TCombobox", fieldbackground=SURFACE, background="#F8F9FA", padding=5, arrowsize=12)
     style.map("TCombobox", fieldbackground=[("readonly", SURFACE)],
               selectbackground=[("readonly", SURFACE)], selectforeground=[("readonly", INK)])
     for name in ("TCheckbutton", "TRadiobutton"):
@@ -245,7 +245,7 @@ def configure_theme(root):
             ('Checkbutton.label', {'sticky': 'nswe'})]})]})])
     style.layout('TCheckbutton', style.layout('Sampling.TCheckbutton'))
     style.configure('Segment.TRadiobutton', padding=(14, 7), background=SIDEBAR)
-    style.map('Segment.TRadiobutton', background=[('selected', ACCENT_SOFT), ('active', '#E8E4DB')], foreground=[('selected', ACCENT_INK)])
+    style.map('Segment.TRadiobutton', background=[('selected', ACCENT_SOFT), ('active', '#EDEDF0')], foreground=[('selected', ACCENT_INK)])
     style.configure("TSeparator", background=BORDER, lightcolor=BORDER, darkcolor=BORDER)
     style.configure("TNotebook", background=CANVAS, borderwidth=0)
     style.configure("TNotebook.Tab", background=SIDEBAR, padding=(12, 7))
@@ -259,7 +259,7 @@ def configure_theme(root):
               foreground=[("selected", TABLE_SELECTED_INK)])
     # Compact variant shares the same font and derives its height below.
     style.configure("Compact.Treeview")
-    style.map("Treeview.Heading", background=[("active", "#E9E5DC")])
+    style.map("Treeview.Heading", background=[("active", "#EDEDF0")])
     for axis in ("Vertical", "Horizontal"):
         style.configure(f"{axis}.TScrollbar", background=BORDER_STRONG, troughcolor=CANVAS,
                         borderwidth=0, arrowsize=12, relief="flat", lightcolor=CANVAS, darkcolor=CANVAS,
@@ -270,8 +270,26 @@ def configure_theme(root):
     style.configure("Sidebar.TFrame", background=SIDEBAR)
     style.configure("Sidebar.TLabel", background=SIDEBAR)
     style.configure("SidebarHint.TLabel", background=SIDEBAR, foreground=MUTED)
-    style.configure("Nav.TButton", background=SIDEBAR, anchor="w", padding=(10, 4), focuscolor=FOCUS_RING)
-    style.map("Nav.TButton", background=[("selected", SELECTED), ("active", "#E8E4DB")],
+    style.configure('Report.Ghost.TButton', padding=(5, 5))
+    style.map('Report.Ghost.TButton', background=[('selected', SELECTED), ('active', HOVER)],
+              foreground=[('disabled', DISABLED), ('selected', INK)])
+    # Keep native button semantics and keyboard focus inside a stretchable rounded background.
+    root.nav_fills = []
+    for color in (SIDEBAR, SELECTED, HOVER):
+        tile = tk.PhotoImage(master=root, width=17, height=17)
+        tile.put(SIDEBAR, to=(0, 0, 17, 17))
+        for y, inset in enumerate((5, 3, 2, 1, 1, 0, 0, 0, 0)):
+            for line in (y, 16-y):
+                tile.put(color, to=(inset, line, 17-inset, line+1))
+        root.nav_fills.append(tile)
+    style.element_create('Nav.fill', 'image', root.nav_fills[0], ('selected', root.nav_fills[1]),
+                         ('active', root.nav_fills[2]), border=8, padding=0, sticky='nsew')
+    style.layout('Nav.TButton', [('Nav.fill', {'sticky': 'nsew', 'children': [
+        ('Button.focus', {'sticky': 'nsew', 'children': [
+            ('Button.padding', {'sticky': 'nsew', 'children': [
+                ('Button.label', {'sticky': 'nsew'})]})]})]})])
+    style.configure("Nav.TButton", borderwidth=0, relief="flat", background=SIDEBAR, anchor="w", padding=(10, 4), focuscolor=FOCUS_RING)
+    style.map("Nav.TButton", background=[("selected", SELECTED), ("active", "#EDEDF0")],
               foreground=[("selected", ACCENT_INK), ("!selected", INK_SOFT)])
     style.configure("Tool.Nav.TButton", background=SIDEBAR, anchor="w", padding=(14, 3),
                     foreground=MUTED, focuscolor=FOCUS_RING)
@@ -286,6 +304,7 @@ def configure_theme(root):
 
     # --- Font tokens (all recreated/reconfigured through one public helper)
     configure_derived_fonts(root)
+    style.configure("Report.Ghost.TButton", font=root.font_small)
     style.configure("Intro.TLabel", font=root.intro_font)
     style.configure("Title.TLabel", font=root.font_title)
     style.configure("Brand.TLabel", background=SIDEBAR, font=root.intro_font)

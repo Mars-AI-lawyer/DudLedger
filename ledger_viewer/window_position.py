@@ -27,3 +27,15 @@ def center_window(window, parent, width, height):
     x = max(left, min(x, left + available_width - width))
     y = max(top, min(y, top + available_height - height))
     window.geometry(f"{width}x{height}+{x}+{y}")
+
+
+def center_over_ledger(window, area, height):
+    """Preserve a usable voucher size and keep its right edge clear of the report when possible."""
+    area.update_idletasks()
+    width = min(790, max(620, area.winfo_width() - 24))
+    width, height = constrained_size(width, height, area.winfo_screenwidth(), area.winfo_screenheight())
+    x = area.winfo_rootx() + min((area.winfo_width() - width) // 2, area.winfo_width() - width - 4)
+    y = area.winfo_rooty() + (area.winfo_height() - height) // 2
+    x = max(0, min(x, area.winfo_screenwidth() - width))
+    y = max(0, min(y, area.winfo_screenheight() - height - 40))
+    window.geometry(f'{width}x{height}+{x}+{y}')

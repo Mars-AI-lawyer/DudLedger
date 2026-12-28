@@ -34,29 +34,42 @@ def clean_label(text):
     return re.sub(r'[（(](?:损失|亏损|净亏损|净损失|减少|或股本|或实收资本).*?[）)]$', '', text)
 
 
-def resolve_accounts(store, kind, source_id, row_no, side, title):
+def account_index(accounts):
+    """Index names and hierarchical captions once for a full statement."""
+    result = {}
+    for account in accounts:
+        name = clean_label(account['name'])
+        labels = {name, account['code']}
+        labels.update(name[:m.start()] for m in re.finditer(r'[/—_－·：:-]', name))
+        for label in labels:
+            if label:
+                result.setdefault(label, []).append(account)
+    return result
+
+
+def resolve_accounts(store, kind, source_id, row_no, side, title, *, accounts=None, plan=None, index=None):
     """Map the selected source, side and original row, never a display position."""
-    accounts = [dict(r) for r in store.db.execute('SELECT key,code,name FROM accounts ORDER BY code,name')]
-    catalogue = {a['key']: a for a in accounts}
-    plan = load_plan(store)
+    if accounts is None:
+        accounts = [dict(r) for r in store.db.execute('SELECT key,code,name FROM accounts ORDER BY code,name')]
+    if plan is None:
+        plan = load_plan(store)
     explicit = [k for link in plan['mappings'] if link.get('kind') == kind and link.get('source_id') == source_id
                 and link.get('row_no') == row_no and link.get('side') == side for k in link.get('accounts', [])]
     if explicit:
+        catalogue = {a["key"] for a in accounts}
         usable = list(dict.fromkeys(k for k in explicit if k in catalogue))
         return accounts, usable, '已设置映射' if set(usable) == set(explicit) else ''
     title = clean_label(title)
     if not title:
         return accounts, [], ''
     names = {title, *GROUPS.get(title, ())}
-    def match(account):
-        name = clean_label(account['name'])
-        return (name in names or account['code'] == title or
-                any(name.startswith(key + sep) for key in names for sep in ('/', '—', '-', '_', '－', '·', '：', ':')))
-    matches = [a for a in accounts if match(a)]
+    if index is None:
+        index = account_index(accounts)
+    matches = [account for name in sorted(names) for account in index.get(name, ())]
     # Parent links already include their descendants. Keep independent accounts.
     codes = {a['code'] for a in matches if a['code']}
     keys = [a['key'] for a in matches if not any(a['code'][:n] in codes for n in range(1, len(a['code'])))]
-    return accounts, keys, ('相关科目' if title in GROUPS else '同名科目') if keys else ''
+    return accounts, list(dict.fromkeys(keys)), ('相关科目' if title in GROUPS else '同名科目') if keys else ''
 
 
 class AccountLinks:
@@ -84,6 +97,7 @@ class AccountLinks:
         self._history.clear()
         self._browse_links.clear()
         self._back_position = None
+        self._restored_detail_row = None
         self._clear_report_link()
         self._back_label()
 
@@ -119,14 +133,15 @@ class AccountLinks:
             self._report_scope(identity, accounts, chosen, '本次选择')
         ReportAccountsDialog(self, identity[-1], accounts, keys, apply)
 
-    def _report_scope(self, identity, accounts, keys, basis):
+    def _report_scope(self, identity, accounts, keys, basis, *, panel=None, period=None):
         names = {a['key']: a['name'] or a['code'] for a in accounts}
         selected = '、'.join(names[k] for k in keys)
         if len(selected) > 40:
             selected = f'{len(keys)} 个科目 · 点击查看'
         title = clean_label(identity[-1])
         caption = title if title == selected else title + ' · ' + basis + ' ' + selected
-        self._follow_accounts('reports', str(identity[2]), keys, caption, report=(identity, accounts, keys))
+        self._follow_accounts('reports', str(identity[2]), keys, caption,
+                              report=(identity, accounts, keys), panel=panel, period=period)
 
     def _set_report_link(self, identity, accounts, keys):
         self.detail_scope.configure(cursor='hand2')
@@ -139,7 +154,7 @@ class AccountLinks:
             self.detail_scope.configure(cursor='')
             self._linked_report = False
 
-    def _follow_accounts(self, page, row, keys, title, report=None):
+    def _follow_accounts(self, page, row, keys, title, report=None, *, panel=None, period=None):
         if not keys:
             return
         if not self.store.db.execute('SELECT 1 FROM entries LIMIT 1').fetchone():
@@ -149,22 +164,44 @@ class AccountLinks:
         self._clear_report_link()
         if report:
             self._set_report_link(*report)
-        if page != 'reports' or self.current_page() == 'reports':
-            view = self.summary_view if page == 'accounts' else self.report_views[self.report_kind.get()]
+        if panel or page != 'reports' or self.current_page() == 'reports':
+            if panel:
+                page = self.current_page()
+                view = {'entries': self.detail_view, 'accounts': self.summary_view, 'marks': self.mark_view,
+                        'reports': self.report_views[self.report_kind.get()], 'review': self.review_panel.view}[page]
+                row = next(iter(view.selection()), '')
+            else:
+                view = self.summary_view if page == 'accounts' else self.report_views[self.report_kind.get()]
             source = self.report_source[self.report_kind.get()] if page == 'reports' else self.balance_source
-            self._history.append(dict(source=source.get(), page=page, row=row, view=view, kind=self.report_kind.get(), report=previous_report,
+            self._history.append(dict(
+                panel=panel.snapshot() if panel else None, source=source.get(), page=page, row=row,
+                view=view, kind=self.report_kind.get(), report=previous_report,
                 account=self.account, title=self.account_label.get(), descendants=self.include_descendants,
                 search=self.search.get(), submitted=self.detail_search, conditions=self.detail_conditions.copy(),
                 start=self.period_from.get(), end=self.period_to.get(), offset=self.detail_offset,
                 by_voucher=self.by_voucher, checked=set(self.detail_selection.checked),
                 sort=self.detail_sort, desc=self.detail_descending, x=view.xview()[0], y=view.yview()[0]))
-            self._history = self._history[-12:]
+            if len(self._history) > 12:
+                expired = self._history.pop(0)
+                if expired['panel']:
+                    self.workbench.statement.resume(expired['panel'])
+            if panel:
+                panel.begin_drill(report[0])
         self.detail_selection.clear()
         self.account = keys[0] if len(keys) == 1 else list(keys)
         self.include_descendants = any(k.startswith('C:') for k in keys)
         subtitle = ' · 含下级' if self.include_descendants else ''
         self.account_label.set(title + subtitle + (' ▾' if report else ''))
+        previous_bounds = self.period_from.get(), self.period_to.get()
         self._reset_detail_filters()
+        if report and not panel and page == 'reports' and self.current_page() == 'entries':
+            self.period_from.set(previous_bounds[0])
+            self.period_to.set(previous_bounds[1])
+        if period and period.start:
+            for variable, pair in ((self.period_from, period.start), (self.period_to, period.end)):
+                label = f'{pair[0]}年{pair[1]}期'
+                self.period_options[label] = pair
+                variable.set(label)
         self.detail_offset = 0
         self._back_label()
         self.select_page('entries')
@@ -175,14 +212,16 @@ class AccountLinks:
             self.link_back.pack_forget()
         else:
             item = self._history[-1]
-            name = '余额表' if item['page'] == 'accounts' else self.report_labels[item['kind']]
+            name = '' if item['panel'] else ('余额表' if item['page'] == 'accounts' else self.report_labels[item['kind']])
             self.link_back.configure(text='‹ 返回' + name)
             self.link_back.pack(side='left', before=self.detail_scope, padx=(0,5))
 
     def return_to_source(self):
-        self._clear_report_link()
         if not self._history:
             return
+        if self._history[-1]['panel'] and not self.workbench.flush():
+            return
+        self._clear_report_link()
         origin = self._history.pop()
         self._back_label()
         if origin['report']:
@@ -206,11 +245,13 @@ class AccountLinks:
                 self.report_source[kind].set(origin['source'])
                 self.refresh_report(kind)
             self.switch_report()
-        elif origin['source'] != self.balance_source.get() and origin['source'] in self.balance_options:
+        elif origin['page'] == 'accounts' and origin['source'] != self.balance_source.get() and origin['source'] in self.balance_options:
             self.balance_source.set(origin['source'])
             self.refresh_summary()
         self._back_position = origin
         self.select_page(origin['page'])
+        if origin['panel']:
+            self.workbench.statement.restore(origin['panel'])
         self.refresh_details()
 
     def _restore_position(self):
@@ -223,11 +264,19 @@ class AccountLinks:
         self.detail_selection.refresh()
         view, row = state['view'], state['row']
         def restore():
-            if self.store and self.current_page() == state['page'] and view.exists(row):
-                view.focus(row)
-                view.selection_set(row)
+            if self.store and self.current_page() == state['page']:
+                if row and view.exists(row):
+                    if state['panel'] and view is self.detail_view:
+                        # Treeview queues a selection event even for a programmatic restore.
+                        self._restored_detail_row = row
+                    view.focus(row)
+                    view.selection_set(row)
                 view.xview_moveto(state['x'])
                 view.yview_moveto(state['y'])
-                view.see(row)
-                view.focus_set()
+                if not state['panel'] and row and view.exists(row):
+                    view.see(row)
+                if state['panel']:
+                    self.workbench.statement.resume(state['panel'])
+                else:
+                    view.focus_set()
         self.after_idle(restore)
