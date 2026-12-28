@@ -10,6 +10,9 @@ from uuid import uuid4
 from .store import LedgerStore
 
 
+PLACEMENT_KINDS = {'上层股东': '投资', '子公司': '子公司', '分公司': '分支'}
+
+
 def inspect_book(path):
     path = Path(path).expanduser().resolve(strict=True)
     with closing(LedgerStore.connect_existing(path)) as store:
@@ -121,6 +124,46 @@ class Project:
                 self.edges[i] = edge
                 return
         self.edges.append(edge)
+
+    def place_company(self, cid, target, role, current=None):
+        """Move one occurrence in the tree, or add a shareholder above the target."""
+        if cid not in self.companies or target not in self.companies or cid == target:
+            raise ValueError('请拖到另一家公司')
+        if role not in PLACEMENT_KINDS:
+            raise ValueError('请选择公司关系')
+        if role == '上层股东':
+            parent, child = cid, target
+            current = None  # A new shareholder does not displace the others.
+        else:
+            parent, child = target, cid
+        kind = PLACEMENT_KINDS[role]
+        if current and (current not in self.edges or current['child'] != child):
+            raise ValueError('关系已变化，请刷新后再拖动')
+        children = {}
+        for edge in self.edges:
+            if edge['parent'] == parent and edge['child'] == child:
+                if edge['kind'] == kind or (role == '上层股东' and edge['kind'] == '子公司'):
+                    return False
+                if edge != current:
+                    raise ValueError('两家公司已有其他关系，请拖动对应的下级公司调整类型')
+            if edge != current:
+                children.setdefault(edge['parent'], []).append(edge['child'])
+        pending, seen = [child], set()
+        while pending:
+            item = pending.pop()
+            if item == parent:
+                raise ValueError('这次拖动会形成循环，请先调整原有上下级关系')
+            if item not in seen:
+                seen.add(item)
+                pending.extend(children.get(item, ()))
+        if current:
+            self.edges.remove(current)
+            self.data['history'].append(current)
+        if current and current['parent'] == parent and current['kind'] == '投资' and kind == '子公司':
+            self.relate(parent, child, kind, current['ratio'], current['valid'])
+        else:
+            self.relate(parent, child, kind)
+        return True
 
     def tree(self):
         children = {c: [] for c in self.companies}

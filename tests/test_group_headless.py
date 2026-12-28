@@ -309,6 +309,159 @@ class Workflow(TestCase):
         self.addCleanup(self.assertEqual, errors, [])
         return root, app, errors
 
+    def test_place_company_keeps_other_shareholders_and_history(self):
+        p = self.p
+        z, w = p.company('股东二'), p.company('新上级')
+        p.relate(self.x, self.y, ratio='75%', source='原始资料')
+        old = p.edges[0]
+        self.assertTrue(p.place_company(self.y, self.x, '子公司', old))
+        subsidiary = p.edges[0]
+        self.assertEqual((subsidiary['kind'], subsidiary['ratio']), ('子公司', '75%'))
+        self.assertFalse(p.place_company(self.x, self.y, '上层股东'))
+        self.assertTrue(p.place_company(z, self.y, '上层股东'))
+        self.assertFalse(p.place_company(z, self.y, '上层股东'))
+        self.assertTrue(p.place_company(self.y, w, '分公司', subsidiary))
+        self.assertEqual(p.data['history'], [old, subsidiary])
+        self.assertEqual([(e['parent'], e['kind']) for e in p.edges], [(z, '投资'), (w, '分支')])
+        self.assertEqual(p.edges[-1]['ratio'], '')
+        p.place_company(w, self.x, '子公司')
+        before = p.edges.copy()
+        with self.assertRaisesRegex(ValueError, '循环'):
+            p.place_company(self.x, self.y, '子公司')
+        with self.assertRaisesRegex(ValueError, '另一家'):
+            p.place_company(self.x, self.x, '分公司')
+        self.assertEqual(p.edges, before)
+        p.save()
+        project = Project(p.path)
+        self.assertEqual(project.books, self.p.books)
+        self.assertEqual(project.edges, before)
+        self.assertEqual(project.data['history'][0]['ratio'], '75%')
+
+    def group_pointer(self, tools):
+        # Withdrawn Treeviews never paint rows. Supply only the hit-test geometry
+        # and let real Tk event bindings, selection, dialogs and storage run.
+        view = tools.view
+        view.winfo_width = lambda: 330
+        view.winfo_height = lambda: 300
+        tools.hint.winfo_width = lambda: 315
+        view.identify_row = lambda y: list(tools.rows)[y // 30] if 0 <= y < len(tools.rows) * 30 else ''
+        view.identify_column = lambda x: '#1' if x < 110 else '#2'
+        view.identify_region = lambda x, y: 'cell'
+        view.identify_element = lambda x, y: 'text'
+        view.bbox = lambda item: (0, list(tools.rows).index(item) * 30, 330, 30)
+
+        def send(event, cid, x=50):
+            row = next(i for i, data in enumerate(tools.rows.values()) if data[0] == cid)
+            view.event_generate(event, x=x, y=row * 30 + 15)
+
+        return send
+
+    def test_group_quick_create_and_drag_both_views(self):
+        root, app, errors = self.desktop()
+        panel = app.workbench.group
+        panel.show()
+        path = self.base / '拖动建组.dudgroup'
+        tools = panel.tools
+        with patch('tkinter.filedialog.asksaveasfilename', return_value=str(path)) as save:
+            for name in (A, B, '投资集团', '上海分公司'):
+                tools.entry.insert(0, name)
+                self.assertTrue(tools.entry.bind('<Return>'))
+                tools.add()
+                self.assertFalse(errors, errors)
+                self.assertEqual(tools.entry.get(), '')
+            save.assert_called_once()
+        a, b, holding, branch = panel.project.companies
+        self.assertEqual(Project(path).books, {})
+        send = self.group_pointer(tools)
+
+        def drag(source, target, x, role):
+            send('<ButtonPress-1>', source)
+            send('<B1-Motion>', target, x)
+            self.assertIn(role, tools.hint.cget('text'))
+            self.assertIn(panel.project.companies[target]['name'], tools.hint.cget('text'))
+            self.assertEqual(tools.drag.band.winfo_manager(), 'place')
+            send('<ButtonRelease-1>', target, x)
+            self.assertFalse(tools.drag.band.winfo_manager())
+            self.assertFalse(errors, errors)
+
+        drag(holding, a, 45, '上层股东')
+        drag(b, a, 160, '子公司')
+        self.assertIsNone(app.grab_current())
+        manager = Manager(panel)
+        tools = manager.tools
+        send = self.group_pointer(tools)
+        drag(branch, b, 285, '分公司')
+        data = Project(path)
+        self.assertEqual([(e['parent'], e['child'], e['kind']) for e in data.edges],
+                         [(holding, a, '投资'), (a, b, '子公司'), (b, branch, '分支')])
+        self.assertFalse(data.books)
+        drag(branch, a, 160, '子公司')
+        tools.undo_button.invoke()
+        self.assertEqual(Project(path).edges, data.edges)
+        self.assertTrue(tools.undo_button.instate(['disabled']))
+        send('<ButtonPress-1>', b)
+        send('<B1-Motion>', holding)
+        tools.drag.cancel()
+        send('<ButtonRelease-1>', holding)
+        send('<ButtonPress-1>', b)
+        send('<B1-Motion>', holding)
+        tools.view.event_generate('<ButtonRelease-1>', x=30, y=260)
+        self.assertEqual(Project(path).edges, data.edges)
+        send('<ButtonPress-1>', b, 140)
+        send('<ButtonRelease-1>', b, 140)
+        self.assertIs(app.grab_current(), manager.win)
+        self.assertEqual(manager.selected(), b)
+        send('<ButtonPress-1>', b)
+        send('<ButtonRelease-1>', b)
+        prompt = app.grab_current()
+        self.assertEqual(prompt.title(), '公司账套')
+        from tkinter import ttk
+        next(w for frame in prompt.winfo_children() for w in frame.winfo_children()
+             if isinstance(w, ttk.Button) and w.cget('text') == '暂不导账').invoke()
+        self.assertIs(app.grab_current(), manager.win)
+        self.assertFalse(Project(path).books)
+        self.assertFalse(app.store)
+
+    def test_drag_bound_company_and_click_to_switch(self):
+        root, app, errors = self.desktop()
+        panel = app.workbench.group
+        panel.show(self.p)
+        send = self.group_pointer(panel.tools)
+        send('<ButtonPress-1>', self.y)
+        send('<B1-Motion>', self.x, 150)
+        send('<ButtonRelease-1>', self.x, 150)
+        self.assertIsNone(app.store)
+        self.assertEqual(len(Project(self.p.path).books), 2)
+        for cid, store in [(self.x, self.a), (self.y, self.b)]:
+            send('<ButtonPress-1>', cid)
+            send('<ButtonRelease-1>', cid)
+            self.assertFalse(errors, errors)
+            self.assertEqual(app.store.path, store.path.resolve())
+        manager = Manager(panel)
+        send = self.group_pointer(manager.tools)
+        send('<ButtonPress-1>', self.x)
+        send('<ButtonRelease-1>', self.x)
+        self.assertFalse(manager.win.winfo_exists())
+        self.assertEqual(app.store.path, self.a.path.resolve())
+
+    def test_drag_conflict_rolls_back(self):
+        root, app, errors = self.desktop()
+        panel = app.workbench.group
+        panel.show(self.p)
+        tools = panel.tools
+        tools.move(self.y, self.x, '子公司', {})
+        other = Project(self.p.path)
+        other.company('其他窗口新建')
+        other.save()
+        with self.assertRaisesRegex(ValueError, '别处更新'):
+            tools.move(self.y, self.x, '分公司', self.p.edges[0])
+        self.assertEqual(self.p.edges, other.edges)
+        self.assertFalse(self.p.data['history'])
+        with self.assertRaisesRegex(ValueError, '别处更新'):
+            tools.undo()
+        self.assertEqual(self.p.edges, other.edges)
+        self.assertFalse(self.p.data['history'])
+
     def test_manual_group_from_toolbar(self):
         from tkinter import ttk
         from ledger_viewer.group_ui import company_rows
@@ -535,10 +688,22 @@ class Workflow(TestCase):
             patch.object(app, 'wait_window', side_effect=review),
             patch('ledger_viewer.ui.deepseek_get_api_key', return_value=''),
         ):
-            panel.start_import(cid, [entries(A).path, SAMPLE / f'{A}-逐户余额.csv'])
+            send = self.group_pointer(panel.tools)
+            send('<ButtonPress-1>', cid)
+            send('<ButtonRelease-1>', cid)
+            with patch('tkinter.filedialog.askopenfilenames', return_value=[entries(A).path, SAMPLE / f'{A}-逐户余额.csv']):
+                click(app.grab_current(), '导账')
+            self.assertFalse(errors, errors)
         self.assertEqual(len(Project(p.path).books), 1)
         self.assertEqual(len(app.store.sources()), 2)
         self.assertTrue(p.data.get('templates'))
+        saved = app.store.path
+        app.close_book()
+        panel.show()
+        send('<ButtonPress-1>', cid)
+        send('<ButtonRelease-1>', cid)
+        self.assertEqual(app.store.path, saved.resolve())
+        self.assertEqual(len(app.store.sources()), 2)
         with (
             patch('tkinter.messagebox.askokcancel', return_value=True),
             patch('ledger_viewer.analysis_ui.copy') as copied,

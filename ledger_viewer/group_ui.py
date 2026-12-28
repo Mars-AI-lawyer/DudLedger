@@ -8,6 +8,7 @@ from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
 from .detail_filters import EntryCondition
+from .group_drag import CompanyDrag
 from .group_project import Project, inspect_book, verify_book
 from .store import LedgerStore
 
@@ -185,12 +186,142 @@ def switch(app, book, company, separate=False):
             ready.close()
 
 
+def create_project(owner):
+    path = filedialog.asksaveasfilename(
+        parent=owner, title='保存集团项目', initialfile='集团项目.dudgroup',
+        defaultextension='.dudgroup', filetypes=[('集团项目', '*.dudgroup')]
+    )
+    if not path:
+        return
+    if Path(path).exists():
+        raise ValueError('文件已存在，请换一个项目名称，或用「打开」继续编辑')
+    return Project(path, True)
+
+
+class StructureTools:
+    """The same add, move and undo operations in both group views."""
+
+    def __init__(self, panel, manager=None):
+        self.panel, self.manager = panel, manager
+        self.owner = manager.win if manager else panel
+        line = bar(self.owner)
+        ttk.Label(line, text='公司名称').pack(side='left', padx=(0, 5))
+        self.entry = ttk.Entry(line, width=10)
+        self.entry.bind('<Return>', guard(line, self.add))
+        add = action(line, '添加', self.add, True)
+        self.entry.pack(side='left', fill='x', expand=True, before=add)
+        if manager:
+            action(line, '粘贴名单', manager.paste)
+        tips = bar(self.owner)
+        if manager:
+            self.undo_button = action(line, '撤销拖动', self.undo)
+        else:
+            self.filter_bar = bar(panel)
+            ttk.Label(self.filter_bar, text='搜索').pack(side='left', padx=(0, 5))
+            self.find = ttk.Entry(self.filter_bar, textvariable=panel.search, width=10)
+            self.find.pack(side='left', fill='x', expand=True)
+            self.undo_button = action(self.filter_bar, '撤销拖动', self.undo)
+        help_text = ('点名称导账或查账，点其他列选中。拖到另一家公司，选择上层股东、子公司或分公司。'
+                     if manager else '点名称导账或查账，拖动设置关系')
+        self.hint = ttk.Label(tips, text=help_text, style='Hint.TLabel', width=1)
+        self.hint.pack(side='left', fill='x', expand=True, padx=3)
+
+    def connect(self, view, rows):
+        self.view, self.rows = view, rows
+        self.drag = CompanyDrag(
+            view, self.hint, rows, lambda cid: self.panel.project.companies[cid]['name'],
+            guard(self.owner, lambda cid: self.panel.activate(cid=cid, manager=self.manager)),
+            guard(self.owner, self.move), names_only=bool(self.manager),
+        )
+        self.reset()
+
+    def reset(self):
+        self.drag.cancel()
+        prior = self.panel.last_move
+        p = self.panel.project
+        enabled = prior and p and prior[0] == p.id and prior[2] == p.edges
+        self.undo_button.configure(state='normal' if enabled else 'disabled')
+
+    def refresh(self, cid, parent=None):
+        if self.panel.search.get():
+            self.panel.search.set('')
+        if self.manager:
+            self.manager.refresh()
+        else:
+            self.panel.refresh()
+        for item, (key, _, edge) in self.rows.items():
+            if key == cid and (not parent or edge.get('parent') == parent):
+                self.view.selection_set(item)
+                self.view.focus(item)
+                self.view.see(item)
+                break
+
+    def add(self, event=None):
+        p = self.panel.project
+        rows = company_rows(self.entry.get(), p.companies.values() if p else ())
+        if not rows:
+            raise ValueError('请填写公司名称')
+        if not p:
+            p = create_project(self.owner)
+            if not p:
+                return
+        added = []
+        try:
+            for row in rows:
+                added.append(p.company(*row))
+            p.save()
+        except Exception:
+            for cid in added:
+                del p.companies[cid]
+            raise
+        if not self.panel.project:
+            self.panel.show(p)
+        self.refresh(added[-1])
+        self.entry.delete(0, 'end')
+        self.entry.focus_set()
+
+    def save_structure(self, before, history_length):
+        p = self.panel.project
+        try:
+            p.save()
+        except Exception:
+            p.edges[:] = before
+            del p.data['history'][history_length:]
+            raise
+
+    def move(self, cid, target, role, edge):
+        p = self.panel.project
+        before, length = p.edges.copy(), len(p.data['history'])
+        if not p.place_company(cid, target, role, edge):
+            return
+        self.save_structure(before, length)
+        self.panel.last_move = p.id, before, p.edges.copy(), cid
+        if role == '上层股东':
+            self.refresh(target, cid)
+        else:
+            self.refresh(cid, target)
+
+    def undo(self):
+        p = self.panel.project
+        pid, before, after, cid = self.panel.last_move
+        if p.id != pid or p.edges != after:
+            raise ValueError('关系已变化，无法撤销上次拖动')
+        history = p.data['history']
+        length = len(history)
+        history.extend(e for e in after if e not in before)
+        p.edges[:] = before
+        self.save_structure(after, length)
+        self.panel.last_move = None
+        self.refresh(cid)
+
+
 class GroupPanel(ttk.Frame):
     def __init__(self, workbench):
         super().__init__(workbench, padding=(5, 6))
         self.app = workbench.app
         self.workbench = workbench
         self.project = None
+        self.last_move = None
         self.previous = None
         self.search = tk.StringVar()
         self.search.trace_add('write', lambda *_: self.refresh())
@@ -200,21 +331,21 @@ class GroupPanel(ttk.Frame):
         action(top, '管理架构', self.manage)
         action(top, '×', workbench.hide)
         pairs = bar(self)
-        action(pairs, '新建集团', lambda: self.open(True), True)
+        action(pairs, '新建集团', lambda: self.open(True))
         action(pairs, '打开', self.open)
         action(pairs, '双边核对', self.compare)
         self.back = ttk.Button(self, style='Ghost.TButton', command=guard(self, self.go_back))
-        self.find = ttk.Entry(self, textvariable=self.search)
-        self.find.pack(fill='x', padx=8, pady=4)
+        self.tools = StructureTools(self)
         self.view = ttk.Treeview(self, show='tree', selectmode='browse')
-        self.view.column('#0', width=360)
-        self.view.bind('<ButtonRelease-1>', guard(self, self.clicked))
+        self.view.column('#0', width=300)
+        self.occurrences = {}
+        self.tools.connect(self.view, self.occurrences)
         self.view.bind('<Button-2>', guard(self, self.popup))
         self.view.bind('<Button-3>', guard(self, self.popup))
         tools = bar(self, True)
         action(tools, '新窗口对照', lambda: self.activate(True))
         action(tools, '关联旧账', self.attach)
-        action(tools, '导入', self.start_import)
+        action(tools, '导账', self.start_import)
         for orient, side, fill in [('horizontal', 'bottom', 'x'), ('vertical', 'right', 'y')]:
             scroll = ttk.Scrollbar(self, orient=orient, command=getattr(self.view, fill + 'view'))
             self.view.configure(**{fill + 'scrollcommand': scroll.set})
@@ -229,6 +360,7 @@ class GroupPanel(ttk.Frame):
         if project:
             if not self.project or self.project.id != project.id:
                 self.previous = None
+                self.last_move = None
             self.project = project
         elif self.project:
             self.project = Project(self.project.path)
@@ -249,9 +381,11 @@ class GroupPanel(ttk.Frame):
     def refresh(self):
         self.view.delete(*self.view.get_children())
         self.nodes.clear()
+        self.occurrences.clear()
+        self.tools.reset()
         p = self.project
         if not p:
-            self.view.insert('', 'end', text='点「新建集团」填写或粘贴公司名单')
+            self.view.insert('', 'end', text='输入公司名称按回车，或新建集团粘贴名单')
             return
         self.caption.configure(text=p.path.stem)
         self.back.pack_forget()
@@ -262,24 +396,31 @@ class GroupPanel(ttk.Frame):
         ):
             prior = p.books[self.previous]
             self.back.configure(text='‹ 返回 ' + p.companies[prior['company']]['name'] + ' · ' + prior['name'])
-            self.back.pack(fill='x', before=self.find, padx=8)
+            self.back.pack(fill='x', before=self.tools.filter_bar, padx=8)
         parents = {}
+        column_width = 220
+        measure = self.app.controller.font_body.measure
+        query = self.search.get().strip().lower()
         for cid, chain, edge, cycle in p.tree():
             c = p.companies[cid]
-            query = self.search.get().strip().lower()
             if query and query not in ' '.join([c['name'], c['code'], *c['aliases']]).lower():
                 continue
             books = self.books(cid)
             years = sorted({m[:4] for b in books.values() for m in b['periods']})
-            status = '、'.join(years) or ('无期间' if books else '待导入')
+            status = '、'.join(years) or ('已关联' if books else '未导账')
             if books and any(not {'balance_sheet', 'income_statement'} <= set(b['kinds']) for b in books.values()):
                 status += ' · 缺表'
             if not c['included']:
                 status = '范围外'
-            label = ('↻ ' if cycle else '') + ('分支 · ' if edge.get('kind') == '分支' else '') + c['name']
-            item = self.view.insert(parents.get(chain, ''), 'end', text=label + '   ' + status, open=True)
+            role = {'子公司': '子公司 · ', '分支': '分公司 · '}.get(edge.get('kind'), '')
+            label = ('↻ ' if cycle else '') + role + c['name']
+            text = label + '   ' + status
+            column_width = max(column_width, measure(text) + 20 * len(chain) + 36)
+            item = self.view.insert(parents.get(chain, ''), 'end', text=text, open=True)
             parents[(*chain, cid)] = item
             self.nodes[item] = cid
+            self.occurrences[item] = (cid, chain, edge)
+        self.view.column('#0', minwidth=column_width, width=column_width)
 
     def books(self, cid):
         return {k: b for k, b in self.project.books.items() if b['company'] == cid}
@@ -289,12 +430,6 @@ class GroupPanel(ttk.Frame):
         if not cid:
             raise ValueError('请先在集团树中选择公司')
         return cid
-
-    def clicked(self, event):
-        if self.view.identify_row(event.y) in self.nodes and 'indicator' not in self.view.identify_element(
-            event.x, event.y
-        ):
-            self.activate()
 
     def popup(self, event):
         iid = self.view.identify_row(event.y)
@@ -306,7 +441,7 @@ class GroupPanel(ttk.Frame):
             ('新窗口对照', lambda: self.activate(True)),
             ('关联旧账', self.attach),
             ('重新定位', lambda: self.attach(relocate=True)),
-            ('导入', self.start_import),
+            ('导账', self.start_import),
         ]:
             menu.add_command(label=label, command=guard(self, func))
         try:
@@ -318,6 +453,8 @@ class GroupPanel(ttk.Frame):
         books = self.books(cid)
         if not books:
             return
+        if len(books) == 1:
+            return next(iter(books))
         year = self.app.period_from.get()[:4]
         if not year.isdigit() and self.app.store:
             years = {y for y, _ in self.app.store.periods()}
@@ -341,26 +478,30 @@ class GroupPanel(ttk.Frame):
         if self.previous in self.project.books:
             self.activate(cid=self.project.books[self.previous]['company'], bid=self.previous)
 
-    def activate(self, separate=False, cid=None, bid=None):
+    def activate(self, separate=False, cid=None, bid=None, manager=None):
         cid = cid or self.selected()
         p = self.project
         company = p.companies[cid]
         if not company['included']:
             raise ValueError('该主体尚未纳入项目，请在管理架构确认')
         if not self.books(cid):
-            win = window(self.app, '添加账套', '470x185')
+            win = window(manager.win if manager else self.app, '公司账套', '490x195')
             ttk.Label(bar(win), text=company['name'], style='Title.TLabel', wraplength=435).pack(anchor='w')
-            ttk.Label(bar(win), text='这家公司还没有账套，请选择现有资料。').pack(anchor='w')
+            ttk.Label(bar(win), text='尚未导账。可以导入 Excel / CSV，也可以以后再导。').pack(anchor='w')
             buttons = bar(win, True)
 
             def proceed(command):
                 win.destroy()
+                if manager:
+                    manager.win.destroy()
                 guard(self, command)(cid)
 
-            action(buttons, '导入 Excel / CSV', lambda: proceed(self.start_import), True)
+            action(buttons, '导账', lambda: proceed(self.start_import), True)
             action(buttons, '关联已有账套', lambda: proceed(self.attach))
-            action(buttons, '取消', win.destroy)
+            action(buttons, '暂不导账', win.destroy)
             return
+        if manager:
+            manager.win.destroy()
         bid = bid or self.pick_book(cid)
         if not bid:
             return
@@ -523,17 +664,8 @@ def company_rows(text, existing=()):
 
 def company_form(panel, manager=None):
     win = window(manager.win if manager else panel.app, '添加公司名单' if manager else '新建集团', '600x420')
-    ttk.Label(bar(win), text='上级公司（选填）', style='Title.TLabel').pack(anchor='w')
-    if manager:
-        ids = list(manager.p.companies)
-        parent = ttk.Combobox(win, state='readonly', values=['不设上级', *company_labels(manager.p, ids)])
-        parent.current(0)
-    else:
-        parent = ttk.Entry(win)
-    parent.pack(fill='x', padx=10)
-    ttk.Label(bar(win), text='填写上级后，名单中的公司将列为其直接投资企业。不设上级则并列显示。', wraplength=565).pack(anchor='w')
     ttk.Label(bar(win), text='公司名单', style='Title.TLabel').pack(anchor='w')
-    ttk.Label(win, text='每行一家，可从 Excel 粘贴名称和信用代码两列。', wraplength=565).pack(anchor='w', padx=10)
+    ttk.Label(win, text='每行一个公司名称，无需导账。也可从 Excel 粘贴名称和信用代码两列。', wraplength=565).pack(anchor='w', padx=10)
     controls = bar(win, True)
     body = ttk.Frame(win, padding=(10, 6))
     body.pack(fill='both', expand=True)
@@ -542,7 +674,16 @@ def company_form(panel, manager=None):
     scrollbar.pack(side='right', fill='y')
     box.configure(yscrollcommand=scrollbar.set)
     box.pack(fill='both', expand=True)
-    (box if manager else parent).focus_set()
+    ttk.Label(bar(win), text='上级公司（选填）', style='Title.TLabel').pack(anchor='w')
+    if manager:
+        ids = list(manager.p.companies)
+        parent = ttk.Combobox(win, state='readonly', values=['不设上级', *company_labels(manager.p, ids)])
+        parent.current(0)
+    else:
+        parent = ttk.Entry(win)
+    parent.pack(fill='x', padx=10)
+    ttk.Label(bar(win), text='留空可在建好后拖动调整。填写上级后，名单中的公司会列为其直接投资企业。', wraplength=565).pack(anchor='w')
+    box.focus_set()
 
     def save():
         name = parent.get().strip() if not manager else ''
@@ -555,15 +696,9 @@ def company_form(panel, manager=None):
             index = parent.current()
             root = ids[index - 1] if index > 0 else None
         else:
-            path = filedialog.asksaveasfilename(
-                parent=win, title='保存集团项目', initialfile='集团项目.dudgroup',
-                defaultextension='.dudgroup', filetypes=[('集团项目', '*.dudgroup')]
-            )
-            if not path:
+            project = create_project(win)
+            if not project:
                 return
-            if Path(path).exists():
-                raise ValueError('文件已存在，请换一个项目名称，或用「打开」继续编辑')
-            project = Project(path, True)
             root = project.company(name) if name else None
         for row in rows:
             child = project.company(*row)
@@ -586,58 +721,63 @@ class Manager:
     def __init__(self, panel):
         self.panel, self.p = panel, panel.project
         self.win = window(panel.app, '管理架构 · ' + self.p.path.stem, '950x550')
+        self.tools = StructureTools(panel, self)
         top = bar(self.win)
-        action(top, '添加公司', self.edit, True)
-        action(top, '粘贴名单', self.paste)
         action(top, '修改公司', lambda: self.edit(self.selected()))
         action(top, '设置关系', self.relate)
         action(top, '关系图', self.graph)
-        action(top, '关联旧账', lambda: self.link(False))
-        action(top, '重新定位', lambda: self.link(True))
-        action(top, '文件夹分配', self.folder)
-        tools = bar(self.win)
-        action(tools, '关系历史', self.history)
-        action(tools, '同步至尽调主体', self.sync_party)
+        action(top, '关系历史', self.history)
+        action(top, '同步至尽调主体', self.sync_party)
+        tools = bar(self.win, True)
+        action(tools, '关联旧账', lambda: self.link(False))
+        action(tools, '重新定位', lambda: self.link(True))
+        action(tools, '文件夹分配', self.folder)
         self.view = table(
             self.win,
             [
-                ('公司', 185),
+                ('公司名称', 245),
+                ('关系', 85),
+                ('上级公司', 165),
+                ('账套', 155),
+                ('范围', 65),
                 ('信用代码', 165),
-                ('范围', 60),
-                ('上级', 120),
-                ('关系', 75),
                 ('比例原值', 85),
                 ('有效期', 100),
                 ('来源 / 日期', 150),
-                ('账套', 180),
             ],
         )
+        self.occurrences = {}
+        self.tools.connect(self.view, self.occurrences)
         self.refresh()
+        self.tools.entry.focus_set()
 
     def refresh(self):
         self.view.delete(*self.view.get_children())
-        self.keys = {}
+        self.occurrences.clear()
+        self.tools.reset()
         for cid, chain, edge, cycle in self.p.tree():
             c = self.p.companies[cid]
             parent = self.p.companies[chain[-1]]['name'] if chain else ''
-            label = '   ' * len(chain) + ('↻ ' if cycle else '') + c['name']
+            label = ('    ' * (len(chain) - 1) + '└  ' if chain else '') + ('↻ ' if cycle else '') + c['name']
+            kind = edge.get('kind', '')
+            relation = '分公司' if kind == '分支' else kind
             books = '、'.join(b['name'] for b in self.panel.books(cid).values())
             iid = self.view.insert(
                 '',
                 'end',
                 values=(
                     label,
-                    c['code'],
-                    '纳入' if c['included'] else '待定',
+                    relation,
                     parent,
-                    edge.get('kind', ''),
+                    books or '未导账',
+                    '纳入' if c['included'] else '待定',
+                    c['code'],
                     edge.get('ratio', ''),
                     edge.get('valid', ''),
                     edge.get('source', '') + ' ' + edge.get('checked', ''),
-                    books,
                 ),
             )
-            self.keys[iid] = (cid, chain, edge)
+            self.occurrences[iid] = (cid, chain, edge)
         self.panel.refresh()
 
     def save(self):
@@ -647,7 +787,7 @@ class Manager:
     def selected(self):
         if not self.view.selection():
             raise ValueError('请先选择公司')
-        return self.keys[self.view.selection()[0]][0]
+        return self.occurrences[self.view.selection()[0]][0]
 
     def link(self, relocate):
         self.panel.attach(self.selected(), relocate)
@@ -693,7 +833,7 @@ class Manager:
         parents = [key for key in self.p.companies if key != child]
         if not parents:
             raise ValueError('请先添加另一家公司作为上级')
-        edge = self.keys[self.view.selection()[0]][2]
+        edge = self.occurrences[self.view.selection()[0]][2]
         win = window(self.win, '设置关系 · ' + self.p.companies[child]['name'], '560x340')
         form = bar(win)
         form.columnconfigure(1, weight=1)
@@ -708,7 +848,7 @@ class Manager:
                 field = ttk.Combobox(form, values=company_labels(self.p, parents), state='readonly')
                 field.current(parents.index(edge['parent']) if edge.get('parent') in parents else 0)
             elif i == 1:
-                field = ttk.Combobox(form, values=['投资', '分支', '其他'])
+                field = ttk.Combobox(form, values=['投资', '子公司', '分支', '其他'])
                 field.set(value)
             else:
                 field = ttk.Entry(form)
