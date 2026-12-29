@@ -132,25 +132,20 @@ def tree(parent: tk.Widget, columns: list[tuple[str, str, int]]) -> ttk.Treeview
     holder = ttk.Frame(parent)
     holder.pack(fill="both", expand=True)
     view = ttk.Treeview(holder, columns=[c[0] for c in columns], show="headings", selectmode="browse")
-    ybar = ttk.Scrollbar(holder, orient="vertical", command=view.yview)
-    xbar = ttk.Scrollbar(holder, orient="horizontal", command=view.xview)
-    view.dashed_grid = DashedGrid(view)
     view.wheel_scroll = WheelScroll(view)
-    def on_y_scroll(first: str, last: str) -> None:
-        ybar.set(first, last)
+    ybar = ttk.Scrollbar(holder, orient="vertical", command=lambda *args: view.wheel_scroll.scrollbar(False, *args))
+    xbar = ttk.Scrollbar(holder, orient="horizontal", command=lambda *args: view.wheel_scroll.scrollbar(True, *args))
+    view.dashed_grid = DashedGrid(view)
+
+    def on_scroll(bar, first: str, last: str) -> None:
+        bar.set(first, last)
         view.dashed_grid.schedule_scroll()
         if hasattr(view, "cell_tooltip"):
             view.cell_tooltip.hide()
         if hasattr(view, "cell_tools") and view.cell_tools.anchor:
             view.cell_tools.schedule()
-    def on_x_scroll(first: str, last: str) -> None:
-        xbar.set(first, last)
-        view.dashed_grid.schedule_scroll()
-        if hasattr(view, "cell_tooltip"):
-            view.cell_tooltip.hide()
-        if hasattr(view, "cell_tools") and view.cell_tools.anchor:
-            view.cell_tools.schedule()
-    view.configure(yscrollcommand=on_y_scroll, xscrollcommand=on_x_scroll)
+    view.configure(yscrollcommand=lambda *args: on_scroll(ybar, *args),
+                   xscrollcommand=lambda *args: on_scroll(xbar, *args))
     view.grid(row=0, column=0, sticky="nsew")
     ybar.grid(row=0, column=1, sticky="ns")
     xbar.grid(row=1, column=0, sticky="ew")
@@ -2491,7 +2486,7 @@ class App(AccountLinks, Workspace, tk.Toplevel):
         self.summary_view.heading("#0", text="下级科目")
         self.summary_view.column("#0", width=120, minwidth=100, stretch=False)
         self._register_column_view("balance", self.summary_view)
-        self.summary_view.bind("<Button-1>", self.toggle_account)
+        self.summary_view.bind("<Button-1>", self.toggle_account, add="+")
         self.summary_view.bind("<<TreeviewOpen>>", self._after_expansion_change)
         self.summary_view.bind("<<TreeviewClose>>", self._after_expansion_change)
         self.summary_view.bind("<Return>", self.open_account)
@@ -4033,6 +4028,7 @@ class App(AccountLinks, Workspace, tk.Toplevel):
             render(self.store.summary(search, selected_balance))
 
     def _render_summary(self, summary_rows):
+        self.summary_view.wheel_scroll.cancel()
         self.summary_view.delete(*self.summary_view.get_children())
         self.balance_calc_sources.clear()
         expansion_mode = self.store.setting("account_expansion_mode", "none")

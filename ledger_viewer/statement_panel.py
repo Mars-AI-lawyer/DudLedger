@@ -34,7 +34,8 @@ class StatementPanel(ttk.Frame):
         self.paper = StatementPaper(self, self)
         self.bind("<Configure>", lambda _: self.schedule())
         self.paper.grid(row=2, column=0, sticky='nsew')
-        self.scroll = ttk.Scrollbar(self, orient='vertical', command=self.paper.yview)
+        self.scroll = ttk.Scrollbar(self, orient='vertical',
+                                    command=lambda *args: self.paper.wheel_scroll.scrollbar(False, *args))
         self.scroll.grid(row=2, column=1, sticky='ns')
         self.paper.configure(yscrollcommand=self.paper.scroll)
         self.footer = ttk.Frame(self, padding=(8, 4))

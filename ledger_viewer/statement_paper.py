@@ -28,6 +28,9 @@ class StatementPaper(tk.Canvas):
             self.bind('<' + key + '>', lambda _, n=offset: self.yview_scroll(n, 'pages'))
 
     def wheel(self, event):
+        # The typeset paper fits its width. Ignore the horizontal part of a swipe.
+        if getattr(event, 'state', 0) & 1:
+            return 'break'
         if event.delta:
             units = -event.delta * 9 if self.wheel_scroll.aqua else -round(event.delta / 2)
             self.wheel_scroll.add(units or (-1 if event.delta > 0 else 1))

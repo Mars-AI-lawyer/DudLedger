@@ -8,6 +8,7 @@ import tkinter as tk
 from tkinter import ttk
 
 from . import theme
+from .grid_lines import viewport_rows
 from .navigation import NavigationTooltip
 from .window_position import constrained_size
 
@@ -212,6 +213,7 @@ class TableTools:
         self.anchor: tuple[str, str] | None = None
         self.saved_ranges = []
         self.column_order = ()
+        self._paint_ranges = []
         self.summary = SelectionSummary()
         self.summary_dirty = False
         self.dragging = False
@@ -564,7 +566,19 @@ class TableTools:
         columns = self.columns()
         if not self.anchor or not self.active or columns != self.column_order:
             return ()
-        rows = self.visible_rows()
+        if not self.saved_ranges and self.anchor[0] == self.active[0]:
+            # A click or horizontal drag only needs the current row's ancestors.
+            row = self.anchor[0]
+            if not self.view.exists(row):
+                return ()
+            parent = self.view.parent(row)
+            while parent:
+                if not self.view.item(parent, "open"):
+                    return ()
+                parent = self.view.parent(parent)
+            rows = (row,)
+        else:
+            rows = self.visible_rows()
         row_indices = {row: index for index, row in enumerate(rows)}
         result = []
         for anchor, active in (*self.saved_ranges, (self.anchor, self.active)):
@@ -577,20 +591,25 @@ class TableTools:
                 result.append(rectangle)
         return tuple(result)
 
-    def selected_cells(self):
-        return {(row, column) for rows, columns in self.selection_ranges() for row in rows for column in columns}
+    def selected_cells(self, ranges=None):
+        if ranges is None:
+            ranges = self.selection_ranges()
+        return {(row, column) for rows, columns in ranges for row in rows for column in columns}
 
-    def selection_range(self):
+    def selection_range(self, ranges=None):
         """Return the selected row/column unions; holes are excluded by selected_cells."""
-        cells = self.selected_cells()
-        rows = {row for row, _ in cells}
-        columns = {column for _, column in cells}
+        if ranges is None:
+            ranges = self.selection_ranges()
+        if not ranges:
+            return (), ()
+        if len(ranges) == 1:
+            return ranges[0]
+        rows = {row for items, _ in ranges for row in items}
+        columns = {column for _, keys in ranges for column in keys}
         return (tuple(row for row in self.visible_rows() if row in rows),
                 tuple(column for column in self.columns() if column in columns))
 
-    def _selected_values(self):
-        cells = self.selected_cells()
-        rows, columns = self.selection_range()
+    def _selected_values(self, rows, columns, cells):
         for row, values in zip(rows, self._values(rows, columns)):
             for column, value in zip(columns, values):
                 if (row, column) in cells:
@@ -619,19 +638,23 @@ class TableTools:
             yield [str(values[index]) if index < len(values) else "" for index in indices]
 
     def _update_summary(self):
+        rectangles = self.selection_ranges()
+        # Retain only the border membership. Copy and calculation still read live values.
+        self._paint_ranges = [(frozenset(rows), columns) for rows, columns in rectangles]
         if self.copy_only:
             self.summary_dirty = False
             return
-        rows, columns = self.selection_range()
+        rows, columns = self.selection_range(rectangles)
         if not rows:
             self.reset_selection()
             return
-        summary = SelectionSummary(cells=len(self.selected_cells()))
+        cells = self.selected_cells(rectangles)
+        summary = SelectionSummary(cells=len(cells))
         numbers = Calculation()
         samples = []
         has_currency = "currency" in tuple(self.view.cget("columns"))
         currencies = dict(zip(rows, self._values(rows, ("currency",)))) if has_currency else {}
-        for row, column, value in self._selected_values():
+        for row, column, value in self._selected_values(rows, columns, cells):
             if value.strip():
                 summary.count += 1
             if column in self.money_columns:
@@ -651,7 +674,7 @@ class TableTools:
         stats = f"合计 {display_number(summary.total)}   计数 {summary.count}   金额 {summary.numbers} 项"
         if not self.money_columns:
             stats = f"已选 {summary.cells} 格 · 可复制"
-        ranges = len(self.selection_ranges())
+        ranges = len(rectangles)
         if ranges > 1:
             stats = f"{ranges} 个选区 · " + stats
         if summary.composition.mixed_directions:
@@ -717,7 +740,7 @@ class TableTools:
             return
         cells = []
         sources = {}
-        for row, column, value in self._selected_values():
+        for row, column, value in self._selected_values(rows, columns, self.selected_cells()):
             if column not in self.money_columns:
                 continue
             try:
@@ -867,6 +890,7 @@ class TableTools:
         self.active = None
         self.anchor = None
         self.saved_ranges.clear()
+        self._paint_ranges = []
         self.row_cache.clear()
         self.summary = SelectionSummary()
         self.summary_dirty = False
@@ -898,44 +922,49 @@ class TableTools:
 
     def _draw(self):
         self.job = None
-        for border in self.borders:
-            border.place_forget()
         if self.summary_dirty:
             self._update_summary()
-        ranges = self.selection_ranges()
-        if not ranges:
-            if self.anchor is not None:
-                self.reset_selection()
+        if not self.anchor:
             return
-        self._ensure_borders(4 * len(ranges))
-        for index, (rows, columns) in enumerate(ranges):
-            self._draw_range(rows, columns, self.borders[index * 4:index * 4 + 4])
+        if not self._paint_ranges or self.columns() != self.column_order or not self.view.exists(self.anchor[0]):
+            self.reset_selection()
+            return
+        self._ensure_borders(4 * len(self._paint_ranges))
+        viewport = None
+        used = 0
+        for rows, columns in self._paint_ranges:
+            if len(rows) == 1:
+                first = last = next(iter(rows))
+                if first != self.anchor[0] and not self.view.exists(first):
+                    continue
+            else:
+                if viewport is None:
+                    viewport = [row for row, _ in viewport_rows(self.view)]
+                visible = [row for row in viewport if row in rows]
+                if not visible:
+                    continue
+                first, last = visible[0], visible[-1]
+            if self._draw_range(first, last, columns, self.borders[used:used + 4]):
+                used += 4
+        for border in self.borders[used:]:
+            border.place_forget()
 
     def _ensure_borders(self, count):
         while len(self.borders) < count:
             border = tk.Frame(self.view, background=theme.RANGE_BORDER, borderwidth=0)
             self.borders.append(border)
+            if hasattr(self.view, "wheel_scroll"):
+                border.bind("<MouseWheel>", self.view.wheel_scroll.tree_wheel)
             border.bind("<Button-1>", self._click)
             border.bind("<B1-Motion>", self._drag)
             border.bind("<ButtonRelease-1>", self._release)
             for event in ("<Button-2>", "<Button-3>"):
                 border.bind(event, self._context)
 
-    def _draw_range(self, rows, columns, borders):
-        if len(rows) == 1:
-            visible = rows
-        else:
-            selected_rows = set(rows)
-            visible = []
-            for point in range(1, self.view.winfo_height(), 4):
-                row = self.view.identify_row(point)
-                if row in selected_rows and (not visible or row != visible[-1]):
-                    visible.append(row)
-        if not visible:
-            return
-        first_box = self.view.bbox(visible[0], columns[0])
-        last_box = self.view.bbox(visible[0], columns[-1])
-        bottom_box = self.view.bbox(visible[-1], columns[0])
+    def _draw_range(self, first, last, columns, borders):
+        first_box = self.view.bbox(first, columns[0])
+        last_box = self.view.bbox(first, columns[-1]) if len(columns) > 1 else first_box
+        bottom_box = self.view.bbox(last, columns[0]) if last != first else first_box
         if not first_box or not last_box or not bottom_box:
             return
         x, y, width, _ = first_box
@@ -955,6 +984,7 @@ class TableTools:
         )):
             border.place(**geometry)
             border.lift()
+        return True
 
     def _destroy(self, event):
         if event.widget is self.view:

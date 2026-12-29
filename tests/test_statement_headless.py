@@ -99,6 +99,25 @@ class StatementDesktopTest(unittest.TestCase):
         if self.errors:
             raise self.errors.pop()
 
+    def test_mixed_wheel_bursts_on_imported_tables(self):
+        for view in (self.app.summary_view, self.app.detail_view, self.app.report_views['balance_sheet']):
+            self.assertTrue(view.get_children())
+            delta = -1 if view.wheel_scroll.aqua else -120
+            with patch.object(view, 'xview_scroll') as horizontal, patch.object(view, 'yview_scroll') as vertical:
+                # Realize the event targets without ever mapping a window.
+                view.winfo_id()
+                view.cell_tools.borders[0].winfo_id()
+                for _ in range(30):
+                    view.event_generate('<Shift-MouseWheel>', delta=delta)
+                    view.event_generate('<MouseWheel>', delta=delta)
+                view.cell_tools.borders[0].event_generate('<Shift-MouseWheel>', delta=-delta)
+                self.layout()
+                horizontal.assert_called_once_with(29, 'units')
+                vertical.assert_called_once_with(30, 'units')
+        self.paper.winfo_id()
+        self.paper.event_generate('<Shift-MouseWheel>', delta=delta)
+        self.assertIsNone(self.paper.wheel_scroll.job)
+
     def test_current_report_analysis_and_wheel_burst(self):
         from tkinter import ttk
         from ledger_viewer.group_analysis import statement_analysis
