@@ -8,7 +8,8 @@ import tempfile
 from pathlib import Path
 
 from audit_mac import audit_bundle
-from build_windows import MANUAL, RESOURCES, ROOT, SAMPLE_BOOK, SAMPLE_ENTRY, SAMPLE_FILES
+from build_windows import MANUAL, RESOURCES, ROOT, SAMPLE_BOOK, SAMPLE_ENTRY
+from release_samples import SAMPLE_FILES
 from ledger_viewer.importer import file_hash
 from ledger_viewer.store import LedgerStore
 
@@ -103,7 +104,7 @@ def main():
             if file_hash(app / relative) != file_hash(source):
                 raise RuntimeError(f'Unexpected bundled file content: {relative}')
         check_book(app / SAMPLE_BOOK, file_hash(app / SAMPLE_ENTRY))
-        print('Bundled offline manual, four example workbooks, and ready-to-open example ledger verified.')
+        print('Bundled offline manual, four example workbooks, group examples, and ready-to-open example ledger verified.')
         audit_bundle(app, binary, required, archive.with_suffix('.audit.json'),
                      sample_files={*SAMPLE_FILES, SAMPLE_BOOK})
         exercise_import([binary], folder, app / SAMPLE_ENTRY)

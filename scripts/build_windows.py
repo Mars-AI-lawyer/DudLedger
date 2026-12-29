@@ -6,6 +6,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+from release_samples import SAMPLE_DIR, copy_examples
 from ledger_viewer import __version__
 from ledger_viewer.importer import ImportSpec, guess_header
 from ledger_viewer.store import LedgerStore
@@ -15,17 +16,13 @@ WORK = ROOT / 'build' / 'windows'
 DIST = ROOT / 'dist'
 RESOURCES = ('specialist_rules.json', 'skills/dudledger-import/SKILL.md', 'skills/dudledger-query/SKILL.md', 'resources/icon-beta.png')
 MANUAL = Path('说明书.html')
-SAMPLE_DIR = Path('模拟账套')
-SAMPLE_FILES = tuple(SAMPLE_DIR / f'模拟数据_{kind}.xlsx' for kind in ('序时账', '科目余额表', '资产负债表', '利润表'))
 SAMPLE_ENTRY = SAMPLE_DIR / '模拟数据_序时账.xlsx'
 SAMPLE_BOOK = SAMPLE_DIR / '模拟序时账.sqlite'
 
 
 def include_examples(app: Path):
     shutil.copyfile(ROOT / 'docs/index.html', app / MANUAL)
-    (app / SAMPLE_DIR).mkdir()
-    for relative in SAMPLE_FILES:
-        shutil.copyfile(ROOT / relative, app / relative)
+    copy_examples(ROOT, app)
 
     source = app / SAMPLE_ENTRY
     sheet = '序时账'

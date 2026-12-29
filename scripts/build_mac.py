@@ -8,6 +8,8 @@ import sys
 import tempfile
 from pathlib import Path
 
+from release_samples import copy_examples
+
 ROOT = Path(__file__).resolve().parents[1]
 WORK = ROOT / "build" / "mac"
 
@@ -62,13 +64,10 @@ def main():
     temporary = WORK / "portable.zip"
     with tempfile.TemporaryDirectory(dir=WORK) as directory:
         release = Path(directory) / release_name
-        samples = release / "模拟账套"
-        samples.mkdir(parents=True)
+        release.mkdir()
         run("ditto", ROOT / "dist" / "DudLedger.app", release / "DudLedger.app")
         shutil.copyfile(ROOT / "docs" / "index.html", release / "说明书.html")
-        for kind in ("序时账", "科目余额表", "资产负债表", "利润表"):
-            filename = f"模拟数据_{kind}.xlsx"
-            shutil.copyfile(ROOT / "模拟账套" / filename, samples / filename)
+        copy_examples(ROOT, release)
         run("ditto", "-c", "-k", "--sequesterRsrc", "--keepParent", release, temporary)
     temporary.replace(archive)
     print(f"Packaged {archive.name}")
